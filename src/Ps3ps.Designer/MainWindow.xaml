@@ -46,14 +46,19 @@
     </Window.Resources>
 
     <DockPanel>
-        <StackPanel x:Name="TabBar" DockPanel.Dock="Top" Orientation="Horizontal" Margin="12,10,12,0" />
+        <DockPanel DockPanel.Dock="Top" Margin="12,10,12,0">
+            <CheckBox x:Name="NoLimitsBox" DockPanel.Dock="Right" Content="No limits" VerticalAlignment="Center" Focusable="False"
+                      Checked="NoLimitsBox_Changed" Unchecked="NoLimitsBox_Changed"
+                      ToolTip="Lets scenes grow as far as this PC's memory goes, however slowly they run. For the stand-in and clusters: what fits in a PS3 stays the same" />
+            <StackPanel x:Name="TabBar" Orientation="Horizontal" />
+        </DockPanel>
         <DockPanel DockPanel.Dock="Top" Margin="12,8,12,10">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <ComboBox x:Name="SolverBox" Width="170" Margin="0,0,4,0" SelectedIndex="0"
                           AutomationProperties.Name="Solver" SelectionChanged="SolverBox_SelectionChanged">
                     <ComboBoxItem Content="Stand-in (this PC)" />
                     <ComboBoxItem Content="PS3" />
-                    <ComboBoxItem Content="Cluster" ToolTip="Gravity only: this PC and the solvers at these addresses share the work" />
+                    <ComboBoxItem Content="Cluster" ToolTip="This PC and the solvers at these addresses share the work" />
                 </ComboBox>
                 <TextBox x:Name="HostBox" Width="150" Margin="0,0,12,0" Visibility="Collapsed"
                          AutomationProperties.Name="PS3 address"

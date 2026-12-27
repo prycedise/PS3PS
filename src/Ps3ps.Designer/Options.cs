@@ -103,7 +103,7 @@ public sealed class Options(SceneKind kind = SceneKind.Gravity) : INotifyPropert
     public float Mass { get => mass; set => mass = Finite(value); }
     public float BrushRadius { get => brushRadius; set => brushRadius = AtLeast(1e-3f, value); }
     public int BrushCount { get => brushCount; set => brushCount = Within(1, 1000, value); }
-    public int DiskCount { get => diskCount; set => diskCount = Within(1, Wire.ParticleLimit, value); }
+    public int DiskCount { get => diskCount; set => diskCount = Within(1, Limits.Particles, value); }
     public float CentreMass { get => centreMass; set => centreMass = AtLeast(0, value); }
 
     // For bodies

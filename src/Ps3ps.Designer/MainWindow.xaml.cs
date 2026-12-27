@@ -159,17 +159,24 @@ public partial class MainWindow : Window
         Show(SubstepsField, WithBodies);
         Show(SpacingField, SceneKind.Liquid);
         Show(ViscosityField, SceneKind.Liquid);
+        NameTimings();
+        foreach (var value in timingValues.Values) value.Text = "–";
+        foreach (var (row, bar, value) in workerBars) (row.Opacity, bar.Value, value.Text) = (0.4, 0, "");
+        UpdateDocumentStatus();
+    }
+
+    private void NameTimings()
+    {
         var (first, second) = options.Kind switch
         {
+            // What a cluster's machines do at the same time can only be told apart from passing it around.
+            not SceneKind.Gravity when solverKind == Solver.Cluster => ("Exchange", "Solving"),
             SceneKind.Gravity => ("Forces", "Integration"),
             SceneKind.Rigid => ("Collision", "Solving"),
             _ => ("Neighbours", "Solving"),
         };
         timingLabels["  Forces"].Text = "  " + first;
         timingLabels["  Integration"].Text = "  " + second;
-        foreach (var value in timingValues.Values) value.Text = "–";
-        foreach (var (row, bar, value) in workerBars) (row.Opacity, bar.Value, value.Text) = (0.4, 0, "");
-        UpdateDocumentStatus();
     }
 
     // ---- Running ----
@@ -193,7 +200,7 @@ public partial class MainWindow : Window
             if (check is { } problem)
             {
                 SetState(State.Design);
-                StatusText.Text = problem;
+                StatusText.Text = problem.Contains("at most") && solverKind != Solver.Ps3 && !Limits.Off ? $"{problem} Tick No limits to run it anyway." : problem;
                 return;
             }
             runParticles = design.Particles.Length;
@@ -207,7 +214,7 @@ public partial class MainWindow : Window
                 (gravity ? "" : options.Kind == SceneKind.Rigid ? ". Grab things with the mouse." : ". Stir it, or grab things, with the mouse.");
             SetState(frames == 0 ? State.Running : State.Paused);
         }
-        catch (Exception e) when (e is IOException or SocketException or TimeoutException or ProtocolException or ObjectDisposedException or FormatException)
+        catch (Exception e) when (e is IOException or SocketException or TimeoutException or ProtocolException or ObjectDisposedException or FormatException or OutOfMemoryException)
         {
             DropClient();
             SetState(State.Design);
@@ -232,7 +239,7 @@ public partial class MainWindow : Window
             {
                 DropClient(); // it may be connected to one of the nodes, or to the old cluster
                 cluster?.Dispose();
-                (cluster, clusterNodes) = (new StandInServer(IPAddress.Loopback, 0, nodes: nodes), wanted);
+                (cluster, clusterNodes) = (new StandInServer(IPAddress.Loopback, 0, nodes: nodes, unlimited: Limits.Off), wanted);
             }
             (host, port) = ("127.0.0.1", cluster.Port);
             target = $"this PC and {wanted}";
@@ -240,7 +247,7 @@ public partial class MainWindow : Window
         else if (solverKind == Solver.StandIn)
         {
             // Port 0: any free one, so this never clashes with a separately started stand-in.
-            standIn ??= new StandInServer(IPAddress.Loopback, 0);
+            standIn ??= new StandInServer(IPAddress.Loopback, 0, unlimited: Limits.Off);
             (host, port) = ("127.0.0.1", standIn.Port);
         }
         else
@@ -335,7 +342,7 @@ public partial class MainWindow : Window
         PauseButton.Content = next == State.Paused ? "Resume" : "Pause";
         PauseButton.IsEnabled = next is State.Running or State.Paused;
         StepButton.IsEnabled = next is State.Design or State.Paused;
-        EditPanel.IsEnabled = ToolBar.IsEnabled = SolverBox.IsEnabled = HostBox.IsEnabled = design;
+        EditPanel.IsEnabled = ToolBar.IsEnabled = SolverBox.IsEnabled = HostBox.IsEnabled = NoLimitsBox.IsEnabled = design;
         TabBar.IsEnabled = next != State.Starting;
 
         if (design) Canvas.ShowDesign();
@@ -522,6 +529,7 @@ public partial class MainWindow : Window
             ? "The other solvers' IP addresses, each optionally with :port, with commas between"
             : "The PS3's IP address, optionally with :port";
         LoadHeading.Text = solverKind == Solver.Cluster ? "Load of each machine (1 = this PC)" : "Worker load";
+        NameTimings();
         // The PS3 is the most likely first node.
         HostBox.Text = ReadHost(solverKind) ?? ReadHost(Solver.Ps3) ?? "";
 
@@ -530,6 +538,19 @@ public partial class MainWindow : Window
             try { return File.ReadAllText(HostFile(solver)).Trim(); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
         }
+    }
+
+    private void NoLimitsBox_Changed(object sender, RoutedEventArgs e)
+    {
+        Limits.Off = NoLimitsBox.IsChecked == true;
+        // Both are made anew for the next run, with or without limits.
+        DropClient();
+        standIn?.Dispose();
+        cluster?.Dispose();
+        (standIn, cluster) = (null, null);
+        StatusText.Text = Limits.Off
+            ? "No limits: scenes can grow as far as this PC's memory goes. Save before you push it."
+            : $"Scenes can hold {Wire.ParticleLimit} particles and {Wire.BodyLimit} bodies again.";
     }
 
     private bool HasInvalidInput()

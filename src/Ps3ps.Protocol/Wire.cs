@@ -18,13 +18,18 @@ public enum MessageType : ushort
     NodeLoad = 10,
     Accelerate = 11,
     Accelerations = 12,
+    NodeLimits = 13,
+    NodeWorld = 14,
+    NodeStep = 15,
+    NodeState = 16,
 }
 
 public readonly record struct MessageHeader(MessageType Type, uint RunId, int Length);
 
 /// <param name="Kinds">
 /// Bit n is set if the solver can run the <see cref="WorldKind"/> with value n; bit 0 if it can be
-/// a node of a cluster.
+/// a node of a cluster that shares gravity, bit 3 if bodies among liquid can move, and bit 4 if it can be a
+/// node of a cluster that shares worlds.
 /// </param>
 /// <param name="MaxObstacles">The most bodies among liquid. 0 means the same as MaxBodies.</param>
 /// <param name="MaxNodeParticles">The most particles as a node of a cluster. 0 means the same as MaxParticles.</param>
@@ -37,6 +42,7 @@ public sealed record SolverInfo(
     public bool Supports(WorldKind kind) => (Kinds >> (int)kind & 1) != 0;
     public bool MovesBodiesInLiquid => (Kinds & 8) != 0;
     public bool IsNode => (Kinds & 1) != 0;
+    public bool IsRegionNode => (Kinds & 16) != 0;
 }
 
 /// <summary>Where the mouse is in a running world, and whether it is holding on to something.</summary>
@@ -66,7 +72,7 @@ public sealed class Frame
 public sealed class ProtocolException(string message) : Exception(message);
 
 /// <summary>Message layouts. docs/PROTOCOL.md is the specification.</summary>
-public static class Wire
+public static partial class Wire
 {
     public const uint Magic = 0x50533350; // "PS3P"
     public const ushort Version = 1;
@@ -79,6 +85,12 @@ public static class Wire
 
     /// <summary>The most bodies in a world.</summary>
     public const int BodyLimit = 4096;
+
+    /// <summary>
+    /// What takes the place of the limits above between two sides that have agreed to go without. Far
+    /// more than any PC can keep up with, but small enough for sizes in bytes to stay in range.
+    /// </summary>
+    public const int MostParticles = 1 << 24, MostBodies = 1 << 22, MostPayload = 1 << 30;
 
     /// <summary>Particles are shared out among the nodes of a cluster in units of this many.</summary>
     public const int NodeChunk = 32;
@@ -107,14 +119,14 @@ public static class Wire
         PutU32(d, 12, (uint)h.Length);
     }
 
-    public static MessageHeader ReadHeader(ReadOnlySpan<byte> s)
+    public static MessageHeader ReadHeader(ReadOnlySpan<byte> s, int maxPayload = MaxPayload)
     {
         if (U32(s, 0) != Magic) throw new ProtocolException("The other side is not speaking the PS3PS protocol.");
         var version = BinaryPrimitives.ReadUInt16BigEndian(s[4..]);
         if (version != Version)
             throw new ProtocolException($"Protocol version mismatch: expected {Version}, got {version}.");
         var length = U32(s, 12);
-        if (length > MaxPayload) throw new ProtocolException($"Message too long: {length} bytes.");
+        if (length > maxPayload) throw new ProtocolException($"Message too long: {length} bytes.");
         return new((MessageType)BinaryPrimitives.ReadUInt16BigEndian(s[6..]), U32(s, 8), (int)length);
     }
 
@@ -123,8 +135,8 @@ public static class Wire
         var d = new byte[WelcomeSize];
         PutU32(d, 0, (uint)info.MaxParticles);
         PutU32(d, 4, (uint)info.Workers);
-        PutU32(d, 8, info.Kinds & 0xffff | (uint)(info.MaxNodeParticles / NodeChunk) << 16);
-        PutU32(d, 12, (uint)info.MaxBodies | (uint)info.MaxObstacles << 16);
+        PutU32(d, 8, info.Kinds & 0xffff | (uint)Math.Min(info.MaxNodeParticles / NodeChunk, 0xffff) << 16);
+        PutU32(d, 12, (uint)Math.Min(info.MaxBodies, 0xffff) | (uint)Math.Min(info.MaxObstacles, 0xffff) << 16);
         Encoding.UTF8.GetEncoder().Convert(info.Name, d.AsSpan(16, NameSize), true, out _, out _, out _);
         return d;
     }
@@ -136,9 +148,11 @@ public static class Wire
         var end = name.IndexOf((byte)0);
         if (end >= 0) name = name[..end];
         return new(Encoding.UTF8.GetString(name),
-            (int)Math.Min(U32(s, 0), ParticleLimit), (int)Math.Min(U32(s, 4), MaxWorkers),
-            (int)Math.Min(U32(s, 12) & 0xffff, BodyLimit), U32(s, 8) & 0xffff, (int)Math.Min(U32(s, 12) >> 16, BodyLimit),
-            (int)Math.Min((U32(s, 8) >> 16) * NodeChunk, ParticleLimit));
+            (int)Math.Min(U32(s, 0), MostParticles), (int)Math.Min(U32(s, 4), MaxWorkers),
+            Bodies(U32(s, 12) & 0xffff), U32(s, 8) & 0xffff, Bodies(U32(s, 12) >> 16),
+            (int)Math.Min((U32(s, 8) >> 16) * NodeChunk, MostParticles));
+
+        static int Bodies(uint n) => n == 0xffff ? MostBodies : (int)n; // as many as fit in 16 bits: no limit
     }
 
     public static byte[] EncodeRun(uint frames)
@@ -184,7 +198,7 @@ public static class Wire
     {
         Expect(s.Length >= SceneHeaderSize, "LOAD");
         var count = U32(s, 0);
-        Expect(count <= ParticleLimit && s.Length == SceneSize((int)count), "LOAD");
+        Expect(count <= MostParticles && s.Length == SceneSize((int)count), "LOAD");
 
         var n = (int)count;
         var settings = new SimulationSettings
@@ -233,7 +247,7 @@ public static class Wire
         Expect(s.Length >= FrameHeaderSize, "FRAME");
         var count = U32(s, 8);
         var stride = U32(s, 56) == 0 ? 2 : U32(s, 56); // solvers that only do gravity send 0
-        Expect(count <= ParticleLimit && stride is 2 or 4 && s.Length == FrameSize((int)count, (int)stride), "FRAME");
+        Expect(count <= MostParticles && stride is 2 or 4 && s.Length == FrameSize((int)count, (int)stride), "FRAME");
 
         f.RunId = runId;
         f.Step = U32(s, 0);
@@ -287,9 +301,7 @@ public static class Wire
         var at = WorldHeaderSize;
         foreach (var b in bodies)
         {
-            ReadOnlySpan<float> fields =
-                [b.X, b.Y, b.Angle, b.HalfWidth, b.HalfHeight, b.Vx, b.Vy, b.Spin, b.Density, b.Friction, b.Bounce];
-            for (var i = 0; i < fields.Length; i++) PutF32(d, at + i * 4, fields[i]);
+            PutBody(d.AsSpan(at), b);
             at += BodySize;
         }
         foreach (var p in particles)
@@ -319,8 +331,8 @@ public static class Wire
     {
         Expect(s.Length >= WorldHeaderSize, "LOAD_WORLD");
         uint bodyCount = U32(s, 4), particleCount = U32(s, 8), groupCount = U32(s, 44);
-        Expect(bodyCount <= BodyLimit && groupCount <= ParticleLimit && particleCount <= ParticleLimit &&
-            s.Length == WorldHeaderSize + bodyCount * BodySize + particleCount * 16 + groupCount * GroupSize, "LOAD_WORLD");
+        Expect(bodyCount <= MostBodies && groupCount <= MostParticles && particleCount <= MostParticles &&
+            s.Length == WorldHeaderSize + (long)bodyCount * BodySize + (long)particleCount * 16 + (long)groupCount * GroupSize, "LOAD_WORLD");
 
         var settings = new WorldSettings
         {
@@ -335,11 +347,7 @@ public static class Wire
         };
         var at = WorldHeaderSize;
         var bodies = new Body[bodyCount];
-        for (var i = 0; i < bodies.Length; i++, at += BodySize)
-        {
-            bodies[i] = new(F32(s, at), F32(s, at + 4), F32(s, at + 8), F32(s, at + 12), F32(s, at + 16), F32(s, at + 20),
-                F32(s, at + 24), F32(s, at + 28), F32(s, at + 32), F32(s, at + 36), F32(s, at + 40));
-        }
+        for (var i = 0; i < bodies.Length; i++, at += BodySize) bodies[i] = TakeBody(s[at..]);
         var particles = new Particle[particleCount];
         for (var i = 0; i < particles.Length; i++, at += 16)
             particles[i] = new(F32(s, at), F32(s, at + 4), F32(s, at + 8), F32(s, at + 12), 1);
@@ -353,7 +361,17 @@ public static class Wire
         return new((WorldKind)U32(s, 0), settings, bodies, particles) { Groups = groups };
     }
 
-    // ---- Clusters. All arrays are padded to a multiple of NodeChunk. ----
+    private static void PutBody(Span<byte> d, in Body b)
+    {
+        ReadOnlySpan<float> fields =
+            [b.X, b.Y, b.Angle, b.HalfWidth, b.HalfHeight, b.Vx, b.Vy, b.Spin, b.Density, b.Friction, b.Bounce];
+        for (var i = 0; i < fields.Length; i++) PutF32(d, i * 4, fields[i]);
+    }
+
+    private static Body TakeBody(ReadOnlySpan<byte> s) => new(F32(s, 0), F32(s, 4), F32(s, 8), F32(s, 12), F32(s, 16),
+        F32(s, 20), F32(s, 24), F32(s, 28), F32(s, 32), F32(s, 36), F32(s, 40));
+
+    // ---- Clusters that share gravity. All arrays are padded to a multiple of NodeChunk. ----
 
     public static int EncodeNodeLoad(float gravity, float softening, ReadOnlySpan<float> mass, ref byte[] buffer)
     {
@@ -371,7 +389,7 @@ public static class Wire
     {
         Expect(s.Length >= NodeHeaderSize, "NODE_LOAD");
         var count = U32(s, 0);
-        Expect(count is > 0 and <= ParticleLimit && count % NodeChunk == 0 && s.Length == NodeHeaderSize + count * 4, "NODE_LOAD");
+        Expect(count is > 0 and <= MostParticles && count % NodeChunk == 0 && s.Length == NodeHeaderSize + count * 4, "NODE_LOAD");
         var mass = new float[count];
         TakeFloats(s, NodeHeaderSize, mass);
         return (F32(s, 4), F32(s, 8), mass);

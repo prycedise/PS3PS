@@ -4,8 +4,8 @@ using System.Text;
 namespace Ps3ps.Protocol;
 
 /// <summary>
-/// A cluster's end of a connection to one of its nodes. A node only computes accelerations; the
-/// cluster does the rest. Everything here blocks, and belongs to one thread at a time.
+/// A cluster's end of a connection to one of its nodes. For gravity a node only computes
+/// accelerations, and the cluster does the rest; of a world it simulates a part, one step at a time. Everything here blocks, and belongs to one thread at a time.
 /// </summary>
 public sealed class NodeClient : IDisposable
 {
@@ -63,10 +63,36 @@ public sealed class NodeClient : IDisposable
     {
         var size = Wire.EncodeAccelerate(from, to, ++sequence, x, y, ref buffer);
         messages.Send(MessageType.Accelerate, 0, buffer.AsSpan(0, size));
+        return Wire.DecodeAccelerations(Answer(MessageType.Accelerations), from, to, sequence, ax, ay);
+    }
+
+    /// <summary>What the node can take of a world. Ask only if <see cref="SolverInfo.IsRegionNode"/>.</summary>
+    public RegionLimits GetLimits()
+    {
+        messages.Send(MessageType.NodeLimits);
+        return Wire.DecodeLimits(Answer(MessageType.NodeLimits));
+    }
+
+    /// <summary>
+    /// Sends what stays the same from step to step. Bodies are all that there is room for; among liquid,
+    /// they are the fixed ones, and the particles are only those of the groups, where they were at first.
+    /// </summary>
+    public void Load(World world) => messages.Send(MessageType.NodeWorld, 0, Wire.EncodeWorld(world));
+
+    /// <summary>Has the node do a step, and puts its answer in the place of the question.</summary>
+    public void Step(WorldKind kind, RegionStep step)
+    {
+        var size = Wire.EncodeStep(step, kind, ++sequence, ref buffer);
+        messages.Send(MessageType.NodeStep, 0, buffer.AsSpan(0, size));
+        Wire.DecodeState(Answer(MessageType.NodeState), kind, sequence, step);
+    }
+
+    private ReadOnlySpan<byte> Answer(MessageType expected)
+    {
         var header = messages.Receive(out var payload);
         if (header.Type == MessageType.Error) throw new ProtocolException(Encoding.UTF8.GetString(payload));
-        if (header.Type != MessageType.Accelerations) throw new ProtocolException($"Unexpected {header.Type} message.");
-        return Wire.DecodeAccelerations(payload, from, to, sequence, ax, ay);
+        if (header.Type != expected) throw new ProtocolException($"Unexpected {header.Type} message.");
+        return payload;
     }
 
     public void Dispose()

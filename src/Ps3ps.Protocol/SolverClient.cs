@@ -65,6 +65,11 @@ public sealed class SolverClient : IDisposable
             var messages = new MessageStream(tcp.GetStream());
             var info = await Task.Run(() => Handshake(messages)).ConfigureAwait(false);
             tcp.ReceiveTimeout = 0;
+            if (info.MaxParticles > Wire.ParticleLimit) // it is on this PC, and one step may take many seconds
+            {
+                messages.MaxPayload = Wire.MostPayload;
+                tcp.SendTimeout = 0;
+            }
             return (tcp, messages, info);
         }
         catch

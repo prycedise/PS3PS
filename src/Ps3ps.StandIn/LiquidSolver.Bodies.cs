@@ -5,7 +5,7 @@ namespace Ps3ps.StandIn;
 
 public sealed partial class LiquidSolver
 {
-    private readonly MovingBodies? bodies; // null if there is only liquid
+    private MovingBodies? bodies; // null if there is only liquid
 
     /// <summary>
     /// Liquid together with solid bodies, soft ones and ropes, all made of particles, after "Unified
@@ -55,6 +55,7 @@ public sealed partial class LiquidSolver
         private bool wasDown;
 
         public int Count => groups.Length;
+        public (int[][], bool[]) Ties => (tiedTo, pinned);
 
         public MovingBodies(LiquidSolver solver, World world)
         {
@@ -235,6 +236,13 @@ public sealed partial class LiquidSolver
         }
 
         // ---- The mouse ----
+
+        /// <summary>For a part of a cluster, which is told what is held. The particles are in the order of their ids.</summary>
+        public void Hold(int particle)
+        {
+            Label(0, s.count);
+            (grabbed, wasDown) = (particle, s.pointer.Down);
+        }
 
         /// <summary>Holds on to the body that was under the pointer when the button went down.</summary>
         private void Grab()

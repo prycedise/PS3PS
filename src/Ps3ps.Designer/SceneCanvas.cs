@@ -310,11 +310,14 @@ public sealed class SceneCanvas : FrameworkElement
             var colour = playback is null && document.Selected.Contains(i) ? 1 : b.IsFixed ? 0 : ColourOf(i);
             Outline(pens[colour], b);
         }
+        // Outlines would leave nothing of bodies that are only a few pixels large.
+        var half = document.Bodies.Where(b => !b.IsFixed).Select(b => b.HalfWidth).DefaultIfEmpty(1).Average();
+        var pen = half * zoom < 4 ? null : BodyPen;
         for (var i = 0; i < shapes.Length; i++)
         {
             pens[i].Close();
             shapes[i].Freeze();
-            dc.DrawGeometry(BodyFills[i], BodyPen, shapes[i]);
+            dc.DrawGeometry(BodyFills[i], pen, shapes[i]);
         }
     }
 
@@ -721,14 +724,14 @@ public sealed class SceneCanvas : FrameworkElement
                 Math.Atan2(across.Y, across.X), isFixed: true)],
             Tool.Rope => [options.Rope(centre.X, centre.Y, Math.Max(options.Spacing / 2, across.Length / 2), Math.Atan2(across.Y, across.X))],
             Tool.Pyramid => SceneDocument.Pyramid(left,
-                (int)Math.Clamp((width / options.BlockSize - 1) / 1.05 + 1, 1, 90), from.Y, options), // 90 rows is about the body limit
+                (int)Math.Clamp((width / options.BlockSize - 1) / 1.05 + 1, 1, Limits.PyramidRows), from.Y, options),
             _ => [options.Body(centre.X, centre.Y, Math.Max(least, width / 2), Math.Max(least, height / 2))],
         };
         document.Checkpoint();
         // Liquid inside a body would be shot out when the run starts.
         if (options.Kind == SceneKind.Liquid)
             document.Particles.RemoveAll(p => Array.Exists(bodies, b => b.Distance(p.X, p.Y) <= options.Spacing / 2));
-        if (!document.Add(bodies)) Message?.Invoke($"A scene can hold at most {Wire.BodyLimit} bodies.");
+        if (!document.Add(bodies)) Message?.Invoke($"A scene can hold at most {Limits.Bodies} bodies.{Hint}");
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -773,9 +776,11 @@ public sealed class SceneCanvas : FrameworkElement
 
     // ---- Edits ----
 
+    private static string Hint => Limits.Off ? "" : " Tick No limits to add more.";
+
     private void Add(Particle[] particles)
     {
-        if (!document.Add(particles)) Message?.Invoke($"A scene can hold at most {Wire.ParticleLimit} particles.");
+        if (!document.Add(particles)) Message?.Invoke($"A scene can hold at most {Limits.Particles} particles.{Hint}");
     }
 
     private void Spray()

@@ -22,7 +22,7 @@ public sealed class RigidSolver : ISimulation
     {
         public Vector2 Position, Velocity, Half;    // Half.Y is 0 for a circle
         public float Angle, Spin, Sin, Cos;
-        public float InverseMass, InverseInertia, Mass;
+        public float InverseMass, InverseInertia, Mass, Inertia; // the latter two are 0 if fixed
         public float Friction, Bounce;
         public Vector2 Start;                       // position and rotation when contacts were found
         public float StartSin, StartCos;
@@ -101,34 +101,28 @@ public sealed class RigidSolver : ISimulation
         byLeftEdge = new int[bodies.Length];
         for (var i = 0; i < bodies.Length; i++)
         {
-            var b = world.Bodies[i];
             byLeftEdge[i] = i;
-            ref var s = ref bodies[i];
-            s.Position = new(b.X, b.Y);
-            s.Half = new(b.HalfWidth, b.HalfHeight);
-            s.Angle = b.Angle;
-            (s.Sin, s.Cos) = MathF.SinCos(b.Angle);
-            (s.Friction, s.Bounce) = (b.Friction, b.Bounce);
-            if (b.IsFixed) continue;
-
-            s.Velocity = new(b.Vx, b.Vy);
-            s.Spin = b.Spin;
-            float inertia;
-            if (b.IsCircle)
-            {
-                s.Mass = b.Density * MathF.PI * b.HalfWidth * b.HalfWidth;
-                inertia = s.Mass * b.HalfWidth * b.HalfWidth / 2;
-            }
-            else
-            {
-                s.Mass = b.Density * 4 * b.HalfWidth * b.HalfHeight;
-                inertia = s.Mass * s.Half.LengthSquared() / 3;
-            }
-            s.InverseMass = 1 / s.Mass;
-            s.InverseInertia = 1 / inertia;
+            bodies[i] = MakeState(world.Bodies[i]);
         }
         pool = new WorkerPool(workers);
         collideSlice = CollideSlice;
+    }
+
+    private static State MakeState(in Body b)
+    {
+        var s = new State
+        {
+            Position = new(b.X, b.Y), Half = new(b.HalfWidth, b.HalfHeight), Angle = b.Angle, Friction = b.Friction, Bounce = b.Bounce,
+        };
+        (s.Sin, s.Cos) = MathF.SinCos(b.Angle);
+        if (b.IsFixed) return s;
+
+        s.Velocity = new(b.Vx, b.Vy);
+        s.Spin = b.Spin;
+        s.Mass = b.Density * (b.IsCircle ? MathF.PI * b.HalfWidth * b.HalfWidth : 4 * b.HalfWidth * b.HalfHeight);
+        s.Inertia = s.Mass * (b.IsCircle ? b.HalfWidth * b.HalfWidth / 2 : s.Half.LengthSquared() / 3);
+        (s.InverseMass, s.InverseInertia) = (1 / s.Mass, 1 / s.Inertia);
+        return s;
     }
 
     public override string ToString() => $"{bodies.Length} bodies";
@@ -160,6 +154,46 @@ public sealed class RigidSolver : ISimulation
             frame.Positions[i * 4 + 1] = b.Position.Y;
             frame.Positions[i * 4 + 2] = b.Angle;
             frame.Positions[i * 4 + 3] = 0;
+        }
+    }
+
+    // ---- As a part of a cluster ----
+
+    /// <summary>Puts another body in this place.</summary>
+    public void Replace(int slot, in Body body)
+    {
+        bodies[slot] = MakeState(body);
+        if (held == slot) held = -1;
+    }
+
+    /// <summary>Goes one step on from the given state, and puts the new state in its place.</summary>
+    public void Advance(RegionStep step)
+    {
+        foreach (var (slot, body) in step.Changes) Replace(slot, body);
+        Span<float> poses = step.State.AsSpan(0, step.Count * 4), motions = step.State.AsSpan(step.Count * 4, step.Count * 4);
+        for (var i = 0; i < step.Count; i++)
+        {
+            ref var b = ref bodies[i];
+            if (b.Mass == 0) continue;
+            b.Position = new(poses[i * 4], poses[i * 4 + 1]);
+            b.Angle = poses[i * 4 + 2];
+            (b.Sin, b.Cos) = MathF.SinCos(b.Angle);
+            b.Velocity = new(motions[i * 4], motions[i * 4 + 1]);
+            b.Spin = motions[i * 4 + 2];
+            var still = motions[i * 4 + 3] != 0;
+            if (still) (b.Velocity, b.Spin) = (default, 0);
+            (b.InverseMass, b.InverseInertia) = still ? (0, 0) : (1 / b.Mass, 1 / b.Inertia);
+        }
+        (held, heldAt, heldImpulse, pointer) = (step.Held, new(step.HeldX, step.HeldY), new(step.ImpulseX, step.ImpulseY), step.Pointer);
+        FindContacts();
+        Solve();
+        (step.ImpulseX, step.ImpulseY) = (heldImpulse.X, heldImpulse.Y);
+        for (var i = 0; i < step.Count; i++)
+        {
+            ref var b = ref bodies[i];
+            if (b.InverseMass == 0) continue; // where it was
+            (poses[i * 4], poses[i * 4 + 1], poses[i * 4 + 2]) = (b.Position.X, b.Position.Y, b.Angle);
+            (motions[i * 4], motions[i * 4 + 1], motions[i * 4 + 2]) = (b.Velocity.X, b.Velocity.Y, b.Spin);
         }
     }
 
@@ -271,7 +305,11 @@ public sealed class RigidSolver : ISimulation
             if (found[i].Count > 0) contacts[contactCount++] = found[i];
     }
 
-    private static long Key(int a, int b) => (long)a << 32 | (uint)b;
+    /// <summary>
+    /// Different for every pair. The multiplication spreads them out: the hash of a long is its halves
+    /// combined by exclusive or, which is the same for all pairs of neighbours in a row.
+    /// </summary>
+    private static long Key(int a, int b) => unchecked(((long)a << 32 | (uint)b) * (long)0x9E3779B97F4A7C15);
 
     private void CollideSlice(int worker)
     {

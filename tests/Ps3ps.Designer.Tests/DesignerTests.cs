@@ -39,6 +39,24 @@ public class DesignerTests
     }
 
     [Fact]
+    public void WithoutLimitsScenesCanGrow()
+    {
+        var document = new SceneDocument();
+        Assert.Equal(Wire.ParticleLimit, SceneDocument.Fill(0, 0, 40, 40, 0.1f).Length);
+        Particle[] liquid;
+        try
+        {
+            Limits.Off = true;
+            liquid = SceneDocument.Fill(0, 0, 40, 40, 0.1f);
+            Assert.InRange(liquid.Length, 159_000, 160_000);
+            Assert.True(document.Add(liquid));
+        }
+        finally { Limits.Off = false; }
+        Assert.False(document.Add([new Particle(0, 0, 0, 0, 1)])); // but nothing is taken away
+        Assert.Equal(liquid.Length, document.Particles.Count);
+    }
+
+    [Fact]
     public void ParticleToolPlacesAndThrows() => WithCanvas((canvas, document, options) =>
     {
         canvas.Tool = Tool.Particle;

@@ -10,6 +10,9 @@ public sealed class MessageStream(Stream stream)
     private byte[] sendBuffer = new byte[4096];
     private byte[] receiveBuffer = new byte[4096];
 
+    /// <summary>The longest payload to accept.</summary>
+    public int MaxPayload { get; set; } = Wire.MaxPayload;
+
     public void Send(MessageType type, uint runId = 0, ReadOnlySpan<byte> payload = default)
     {
         lock (sendLock)
@@ -26,7 +29,7 @@ public sealed class MessageStream(Stream stream)
     public MessageHeader Receive(out ReadOnlySpan<byte> payload)
     {
         stream.ReadExactly(receiveBuffer, 0, Wire.HeaderSize);
-        var header = Wire.ReadHeader(receiveBuffer);
+        var header = Wire.ReadHeader(receiveBuffer, MaxPayload);
         if (receiveBuffer.Length < header.Length) receiveBuffer = new byte[header.Length];
         stream.ReadExactly(receiveBuffer, 0, header.Length);
         payload = receiveBuffer.AsSpan(0, header.Length);

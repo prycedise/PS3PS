@@ -163,7 +163,7 @@ public class ClusterTests
         using var client = await SolverClient.ConnectAsync("127.0.0.1", server.Port, Timeout);
         client.Start();
         Assert.Equal("Cluster of 2", client.Info.Name);
-        Assert.False(client.Info.Supports(WorldKind.Liquid));
+        Assert.True(client.Info.Supports(WorldKind.Liquid) && client.Info.Supports(WorldKind.Rigid) && !client.Info.IsNode);
 
         var scene = RandomScene(200);
         for (var run = 0; run < 2; run++) // the nodes are kept for the next run

@@ -32,8 +32,10 @@ public sealed partial class LiquidSolver : ISimulation
     }
 
     private readonly WorldSettings settings;
-    private readonly Obstacle[] obstacles;
-    private readonly int count;
+    private Obstacle[] obstacles;
+    private readonly int capacity;
+    private int count;                          // of particles; less than the capacity only as a part of a cluster
+    private int firstGroup;                     // index of the first particle that is not liquid
     private readonly float h, range, rangeSquared, radius;
     private readonly float densityScale, gradientScale, softness; // kernels, divided by the density at rest
     private readonly WorkerPool pool;
@@ -46,11 +48,23 @@ public sealed partial class LiquidSolver : ISimulation
     private PointerState pointer;
     private uint step;
 
-    public LiquidSolver(World world, int workers)
+    public LiquidSolver(World world, int workers) : this(world.Settings, world.Particles.Length, workers)
     {
-        settings = world.Settings;
         obstacles = [.. world.Bodies.Select(b => new Obstacle(b))];
-        count = world.Particles.Length;
+        for (var i = 0; i < count; i++)
+        {
+            var p = world.Particles[i];
+            (now.FromX[i], now.FromY[i], now.Vx[i], now.Vy[i]) = (p.X, p.Y, p.Vx, p.Vy);
+        }
+        if (world.Groups.Length > 0) (firstGroup, bodies) = (world.Groups[0].First, new(this, world));
+    }
+
+    /// <summary>An empty one with room for so many particles, for <see cref="Load"/> and <see cref="Advance(RegionStep)"/>.</summary>
+    public LiquidSolver(WorldSettings settings, int capacity, int workers)
+    {
+        this.settings = settings;
+        this.capacity = firstGroup = count = capacity;
+        obstacles = [];
         h = settings.TimeStep / settings.Substeps;
         range = Reach * settings.Spacing;
         rangeSquared = range * range;
@@ -58,11 +72,7 @@ public sealed partial class LiquidSolver : ISimulation
 
         now = new(count);
         next = new(count);
-        for (var i = 0; i < count; i++)
-        {
-            var p = world.Particles[i];
-            (now.FromX[i], now.FromY[i], now.Vx[i], now.Vy[i], now.Id[i]) = (p.X, p.Y, p.Vx, p.Vy, i);
-        }
+        for (var i = 0; i < count; i++) now.Id[i] = i;
         cellX = new int[count];
         cellY = new int[count];
         var buckets = 1024;
@@ -104,8 +114,53 @@ public sealed partial class LiquidSolver : ISimulation
         applyShift = w => Each(w, ApplyShift);
         updateVelocity = w => Each(w, UpdateVelocity);
         smoothVelocity = w => Each(w, SmoothVelocity);
-        if (world.Groups.Length > 0) bodies = new(this, world);
     }
+
+    // ---- As a part of a cluster ----
+
+    public int Capacity => capacity;
+
+    /// <summary>
+    /// Changes the fixed and the moving bodies. The world's particles are only those of its groups, where
+    /// they were when the run began. Liquid only comes with each step, and may take the room that they leave.
+    /// </summary>
+    public void Load(World world)
+    {
+        obstacles = [.. world.Bodies.Select(b => new Obstacle(b))];
+        count = capacity;
+        firstGroup = capacity - world.Particles.Length;
+        for (var i = 0; i < count; i++) now.Id[i] = i;
+        bodies = world.Groups.Length == 0 ? null : new(this, world with
+        {
+            Particles = [.. new Particle[firstGroup], .. world.Particles],
+            Groups = [.. world.Groups.Select(g => g with { First = g.First + firstGroup })],
+        });
+    }
+
+    /// <summary>Goes one step on from the given state, and puts the new state in its place.</summary>
+    public void Advance(RegionStep region)
+    {
+        count = region.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var from = i * RegionStep.ParticleFloats;
+            (now.FromX[i], now.FromY[i]) = (region.State[from], region.State[from + 1]);
+            (now.Vx[i], now.Vy[i]) = (region.State[from + 2], region.State[from + 3]);
+            now.Id[i] = i < region.Liquid ? i : i - region.Liquid + firstGroup;
+        }
+        pointer = region.Pointer;
+        bodies?.Hold(region.Held < 0 ? -1 : region.Held + firstGroup);
+        Advance(settings.Substeps);
+        for (var i = 0; i < count; i++)
+        {
+            var to = (now.Id[i] < firstGroup ? now.Id[i] : now.Id[i] - firstGroup + region.Liquid) * RegionStep.ParticleFloats;
+            (region.State[to], region.State[to + 1]) = (now.FromX[i], now.FromY[i]);
+            (region.State[to + 2], region.State[to + 3]) = (now.Vx[i], now.Vy[i]);
+        }
+    }
+
+    /// <summary>For each group, the bodies that it is tied to; and which particles of ropes are fixed.</summary>
+    internal (int[][] TiedTo, bool[] Pinned) Ties => bodies!.Ties;
 
     private void Each(int worker, Action<int, int> work)
     {
@@ -139,9 +194,29 @@ public sealed partial class LiquidSolver : ISimulation
     public void ComputeFrame(Frame frame)
     {
         pool.ResetTimes();
-        long neighbourTicks = 0;
         var start = Stopwatch.GetTimestamp();
-        for (var s = 0; s < settings.StepsPerFrame * settings.Substeps; s++)
+        var neighbourTicks = Advance(settings.StepsPerFrame * settings.Substeps);
+        pool.Report(frame, neighbourTicks, Stopwatch.GetTimestamp() - start);
+
+        step += (uint)settings.StepsPerFrame;
+        frame.Step = step;
+        frame.Time = step * settings.TimeStep;
+        frame.Count = count;
+        frame.Stride = 2;
+        if (frame.Positions.Length < count * 2) frame.Positions = new float[count * 2];
+        for (var i = 0; i < count; i++)
+        {
+            var id = now.Id[i];
+            frame.Positions[id * 2] = now.FromX[i];
+            frame.Positions[id * 2 + 1] = now.FromY[i];
+        }
+    }
+
+    /// <summary>Returns how long finding neighbours took.</summary>
+    private long Advance(int substeps)
+    {
+        long neighbourTicks = 0;
+        for (var s = 0; s < substeps; s++)
         {
             if (bodies is not null)
             {
@@ -166,20 +241,7 @@ public sealed partial class LiquidSolver : ISimulation
             Array.Copy(now.X, now.FromX, count);
             Array.Copy(now.Y, now.FromY, count);
         }
-        pool.Report(frame, neighbourTicks, Stopwatch.GetTimestamp() - start);
-
-        step += (uint)settings.StepsPerFrame;
-        frame.Step = step;
-        frame.Time = step * settings.TimeStep;
-        frame.Count = count;
-        frame.Stride = 2;
-        if (frame.Positions.Length < count * 2) frame.Positions = new float[count * 2];
-        for (var i = 0; i < count; i++)
-        {
-            var id = now.Id[i];
-            frame.Positions[id * 2] = now.FromX[i];
-            frame.Positions[id * 2 + 1] = now.FromY[i];
-        }
+        return neighbourTicks;
     }
 
     private void Predict(int from, int to)

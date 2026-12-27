@@ -76,14 +76,15 @@ public static class BodyParticles
     /// A world in which the fixed bodies are obstacles, and the others are groups of particles that
     /// come after the liquid, in the same order.
     /// </summary>
-    public static World MakeWorld(WorldSettings settings, Body[] bodies, Particle[] liquid)
+    /// <param name="maxParticles">Far larger bodies are refused before they are filled.</param>
+    public static World MakeWorld(WorldSettings settings, Body[] bodies, Particle[] liquid, int maxParticles = Wire.ParticleLimit)
     {
         var world = new World(WorldKind.Liquid, settings, [.. bodies.Where(b => b.IsFixed)], liquid);
         var moving = bodies.Where(b => !b.IsFixed).ToArray();
         // Bad numbers are reported as they are, before they can turn into endless particles.
         var problem = (world with { Bodies = bodies }).ValidateNumbers();
         if (moving.Length == 0 || problem is not null) return world with { Problem = problem };
-        if (moving.Sum(b => (double)Area(b, settings.Spacing)) / settings.Spacing / settings.Spacing > 2 * Wire.ParticleLimit)
+        if (moving.Sum(b => (double)Area(b, settings.Spacing)) / settings.Spacing / settings.Spacing > 2.0 * maxParticles)
             return world with { Problem = "The moving bodies are too large for this particle spacing." };
 
         var particles = new List<Particle>(liquid);

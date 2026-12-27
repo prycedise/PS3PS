@@ -14,6 +14,7 @@ public sealed class StandInServer : IDisposable
     public const int DefaultMaxParticles = 8192;
 
     private readonly string[]? nodes;
+    private readonly RegionLimits limits;
     private readonly TcpListener listener;
     private readonly SolverInfo info;
     private readonly Action<string> log;
@@ -26,19 +27,23 @@ public sealed class StandInServer : IDisposable
 
     /// <param name="maxParticles">By default as many as the PS3; for a cluster, as many as its nodes accept.</param>
     /// <param name="nodes">
-    /// Addresses of other solvers. If given, this server is a cluster: it runs gravity only, and
-    /// shares the work with them.
+    /// Addresses of other solvers. If given, this server is a cluster: it shares the work with them.
     /// </param>
+    /// <param name="unlimited">Accept as much as fits in memory, however slow it gets.</param>
+    /// <param name="limits">What to accept as a node of a cluster that shares a world; no limits by default.</param>
     public StandInServer(
-        IPAddress address, int port, int? maxParticles = null, Action<string>? log = null, string[]? nodes = null)
+        IPAddress address, int port, int? maxParticles = null, Action<string>? log = null, string[]? nodes = null, bool unlimited = false,
+        RegionLimits? limits = null)
     {
+        this.limits = limits ?? RegionLimits.None;
         this.nodes = nodes;
         this.log = log ?? (_ => { });
         var workers = Math.Min(Wire.MaxWorkers, Environment.ProcessorCount);
-        info = nodes is null
-            ? new("Stand-in", maxParticles ?? DefaultMaxParticles, workers, Wire.BodyLimit,
-                1 | 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid | 8, 0, Wire.ParticleLimit)
-            : new("Cluster", maxParticles ?? Wire.ParticleLimit, workers);
+        const uint kinds = 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid | 8;
+        info = unlimited ? new(nodes is null ? "Stand-in" : "Cluster", Wire.MostParticles, workers, Wire.MostBodies,
+                nodes is null ? kinds | 17 : kinds, 0, nodes is null ? Wire.MostParticles : 0)
+            : nodes is null ? new("Stand-in", maxParticles ?? DefaultMaxParticles, workers, Wire.BodyLimit, kinds | 17, 0, Wire.ParticleLimit)
+            : new("Cluster", maxParticles ?? Wire.ParticleLimit, workers, Wire.BodyLimit, kinds);
         listener = new TcpListener(address, port);
         listener.Start();
         new Thread(AcceptLoop) { IsBackground = true, Name = "Stand-in listener" }.Start();
@@ -95,9 +100,10 @@ public sealed class StandInServer : IDisposable
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
             using var stream = new NetworkStream(socket, ownsSocket: true);
             var messages = new MessageStream(stream);
+            if (info.MaxParticles > Wire.ParticleLimit) messages.MaxPayload = Wire.MostPayload;
             try
             {
-                using var session = new Session(socket, messages, info, log, nodes);
+                using var session = new Session(socket, messages, info, log, nodes, limits);
                 session.Run();
             }
             catch (ProtocolException e)
@@ -135,10 +141,14 @@ public sealed class StandInServer : IDisposable
 
     /// <summary>One client. A single thread alternates between messages and frames, as the PPU will.</summary>
     private sealed class Session(
-        Socket socket, MessageStream messages, SolverInfo info, Action<string> log, string[]? nodeAddresses) : IDisposable
+        Socket socket, MessageStream messages, SolverInfo info, Action<string> log, string[]? nodeAddresses,
+        RegionLimits limits) : IDisposable
     {
         private readonly List<NodeClient> nodes = [];
         private NodeSolver? asNode;
+        private LocalRegion? region; // as a node that shares a world
+        private WorldKind regionKind;
+        private readonly RegionStep regionStep = new();
         private byte[] answer = [];
         private readonly Frame frame = new();
         private byte[] payloadBuffer = [];
@@ -158,7 +168,6 @@ public sealed class StandInServer : IDisposable
                 if (missing.Count > 0) throw new ProtocolException(missing[0]);
                 info = info with
                 {
-                    MaxParticles = Math.Min(info.MaxParticles, nodes.Min(n => n.Info.ParticlesAsNode)),
                     Name = $"Cluster of {nodes.Count + 1}",
                 };
             }
@@ -202,11 +211,32 @@ public sealed class StandInServer : IDisposable
         private ISimulation CreateGravity(Scene scene, int workers)
         {
             if (nodeAddresses is null) return new GravitySolver(scene, workers);
-            // A node that was lost in an earlier run gets another chance.
+            Reconnect();
+            // Every node has to know all the particles. Without limits, there may be more than some can take.
+            var able = nodes.Where(n => n.Info.ParticlesAsNode >= scene.Particles.Length).ToArray();
+            return new ClusterSolver(scene, workers, able, log);
+        }
+
+        private ISimulation CreateWorld(World world, int workers)
+        {
+            if (nodeAddresses is not null)
+            {
+                Reconnect();
+                return WorldCluster.Create(world, workers, nodes, log);
+            }
+            return world.Kind == WorldKind.Rigid ? new RigidSolver(world, workers) : new LiquidSolver(world, workers);
+        }
+
+        /// <summary>A node that was lost in an earlier run gets another chance.</summary>
+        private void Reconnect()
+        {
             nodes.RemoveAll(n => !n.Connected);
             foreach (var problem in ConnectNodes()) log(problem);
-            return new ClusterSolver(scene, workers, nodes, log);
         }
+
+        /// <summary>For gravity, what the cluster and all of its nodes can take.</summary>
+        private int MostInGravity => info.MaxParticles > Wire.ParticleLimit || nodes.Count == 0 ? info.MaxParticles
+            : Math.Min(info.MaxParticles, nodes.Min(n => n.Info.ParticlesAsNode));
 
         private void HandleMessage()
         {
@@ -215,13 +245,13 @@ public sealed class StandInServer : IDisposable
             {
                 case MessageType.Load:
                     var scene = Wire.DecodeScene(payload);
-                    Load(header.RunId, scene.Validate(info.MaxParticles), scene.Settings.Workers, scene.Settings.TargetFps,
+                    Load(header.RunId, scene.Validate(MostInGravity), scene.Settings.Workers, scene.Settings.TargetFps,
                         workers => CreateGravity(scene, workers));
                     break;
                 case MessageType.LoadWorld:
                     var world = Wire.DecodeWorld(payload);
                     Load(header.RunId, world.Validate(info), world.Settings.Workers, world.Settings.TargetFps,
-                        workers => world.Kind == WorldKind.Rigid ? new RigidSolver(world, workers) : new LiquidSolver(world, workers));
+                        workers => CreateWorld(world, workers));
                     break;
                 case MessageType.Pointer:
                     solver?.SetPointer(Wire.DecodePointer(payload));
@@ -251,9 +281,41 @@ public sealed class StandInServer : IDisposable
                     var size = asNode.Accelerate(payload, ref answer);
                     messages.Send(MessageType.Accelerations, 0, answer.AsSpan(0, size));
                     break;
+                case MessageType.NodeLimits when nodeAddresses is null:
+                    messages.Send(MessageType.NodeLimits, 0, Wire.EncodeLimits(limits));
+                    break;
+                case MessageType.NodeWorld when nodeAddresses is null:
+                    LoadRegion(Wire.DecodeWorld(payload));
+                    break;
+                case MessageType.NodeStep when region is not null:
+                    var sequence = Wire.DecodeStep(payload, regionKind, regionStep);
+                    if ((regionStep.Count > limits.Particles ? "Too many particles." : region.Problem(regionStep)) is { } problem) throw new ProtocolException(problem);
+                    region.Step(regionStep);
+                    var length = Wire.EncodeState(regionStep, regionKind, sequence, ref answer);
+                    messages.Send(MessageType.NodeState, 0, answer.AsSpan(0, length));
+                    break;
                 default:
                     throw new ProtocolException($"Unexpected message type {(ushort)header.Type}.");
             }
+        }
+
+        private void LoadRegion(World world)
+        {
+            // It comes again whenever other bodies are near, so keep what can be used again.
+            var problem = world.Kind == WorldKind.Liquid && world.Particles.Length == 0 // the liquid comes with the steps
+                ? (world with { Particles = [default] }).Validate(int.MaxValue, int.MaxValue) : world.Validate(int.MaxValue, int.MaxValue);
+            if (world.Kind == WorldKind.Rigid ? world.Bodies.Length > limits.Bodies
+                : world.Bodies.Length > limits.Obstacles || world.Groups.Length > limits.Groups || world.Particles.Length > limits.GroupPlaces ||
+                  Array.Exists(world.Groups, g => g.Count > limits.GroupSize))
+                problem = "That is more than this node can take.";
+            if (problem is not null) throw new ProtocolException(problem);
+            if (region is null || regionKind != world.Kind)
+            {
+                Unload();
+                log($"part of a cluster, {(world.Kind == WorldKind.Rigid ? "rigid bodies" : "liquid")}");
+                (region, regionKind) = (new(world.Kind, info.Workers), world.Kind);
+            }
+            region.Load(world);
         }
 
         private void Load(uint runId, string? problem, int workersWanted, int targetFps, Func<int, ISimulation> create)
@@ -266,7 +328,12 @@ public sealed class StandInServer : IDisposable
             }
 
             var workers = workersWanted == 0 ? info.Workers : Math.Min(workersWanted, info.Workers);
-            solver = create(workers);
+            try { solver = create(workers); }
+            catch (OutOfMemoryException)
+            {
+                SendError(messages, "There is not enough memory for this scene.");
+                return;
+            }
             framePeriod = targetFps == 0 ? 0 : Stopwatch.Frequency / targetFps;
             frame.RunId = runId;
             frame.SendUs = 0;
@@ -280,6 +347,8 @@ public sealed class StandInServer : IDisposable
             solver = null;
             asNode?.Dispose();
             asNode = null;
+            region?.Dispose();
+            region = null;
             readySize = 0;
         }
 

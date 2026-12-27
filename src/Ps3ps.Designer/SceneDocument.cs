@@ -9,13 +9,14 @@ public sealed record Design(SceneKind Kind, SimulationSettings Settings, WorldSe
 {
     public Scene ToScene() => new(Settings, Particles);
     public World ToWorld() => Kind == SceneKind.Rigid
-        ? new(WorldKind.Rigid, World, Bodies, Particles) : BodyParticles.MakeWorld(World, Bodies, Particles);
+        ? new(WorldKind.Rigid, World, Bodies, Particles) : BodyParticles.MakeWorld(World, Bodies, Particles, Limits.Particles);
 }
 
 /// <summary>The particles and bodies being designed, with selection and undo.</summary>
 public sealed class SceneDocument
 {
     private const int UndoLimit = 100;
+    private const long UndoItems = 20_000_000; // particles and bodies in all of the steps, about 500 MB
     private readonly List<(Particle[], Body[])> undo = [];
     private readonly List<(Particle[], Body[])> redo = [];
 
@@ -32,7 +33,7 @@ public sealed class SceneDocument
     public void Checkpoint()
     {
         undo.Add(([.. Particles], [.. Bodies]));
-        if (undo.Count > UndoLimit) undo.RemoveAt(0);
+        while (undo.Count > UndoLimit || (undo.Count > 1 && undo.Sum(u => (long)u.Item1.Length + u.Item2.Length) > UndoItems)) undo.RemoveAt(0);
         redo.Clear();
         Dirty = true;
     }
@@ -61,19 +62,19 @@ public sealed class SceneDocument
         Selected.Clear();
     }
 
-    /// <summary>Adds as many as fit under the protocol's limit; returns false if some did not.</summary>
+    /// <summary>Adds as many as the limit allows; returns false if some did not fit.</summary>
     public bool Add(IReadOnlyCollection<Particle> particles)
     {
-        var room = Wire.ParticleLimit - Particles.Count;
+        var room = Math.Max(0, Limits.Particles - Particles.Count);
         Particles.AddRange(particles.Take(room));
         NotifyChanged();
         return particles.Count <= room;
     }
 
-    /// <summary>Adds as many as fit under the protocol's limit; returns false if some did not.</summary>
+    /// <summary>Adds as many as the limit allows; returns false if some did not fit.</summary>
     public bool Add(IReadOnlyCollection<Body> bodies)
     {
-        var room = Wire.BodyLimit - Bodies.Count;
+        var room = Math.Max(0, Limits.Bodies - Bodies.Count);
         Bodies.AddRange(bodies.Take(room));
         NotifyChanged();
         return bodies.Count <= room;
@@ -155,7 +156,7 @@ public sealed class SceneDocument
         {
             if (file.Settings is null) throw new InvalidDataException("This is not a PS3PS scene file.");
             design = new(SceneKind.Gravity, file.Settings, new(), particles, []);
-            problem = design.ToScene().Validate(Wire.ParticleLimit);
+            problem = design.ToScene().Validate(Wire.MostParticles); // larger ones than can run now are fine to open
         }
         else
         {
@@ -165,7 +166,8 @@ public sealed class SceneDocument
             design = new(kind, new(), file.World, particles, [.. file.Bodies.Select(b =>
                 new Body(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10])
                     { Material = b.Length > 11 ? (Material)b[11] : Material.Solid, Softness = b.Length > 11 ? b[12] : 0.5f })]);
-            problem = design.ToWorld().Validate(Wire.BodyLimit, Wire.ParticleLimit);
+            var world = kind == SceneKind.Rigid ? design.ToWorld() : BodyParticles.MakeWorld(design.World, design.Bodies, particles, Wire.MostParticles);
+            problem = world.Validate(Wire.MostBodies, Wire.MostParticles);
         }
         // A scene without anything to simulate cannot run, but it is a fine thing to save and open.
         var empty = design.Kind == SceneKind.Rigid ? design.Bodies.Length == 0
@@ -203,15 +205,15 @@ public sealed class SceneDocument
     /// <summary>Particles on a grid that fills a rectangle, slightly shaken so that they do not balance on each other.</summary>
     public static Particle[] Fill(double left, double bottom, double right, double top, float spacing)
     {
-        var columns = (int)Math.Min((right - left) / spacing, Wire.ParticleLimit);
-        var rows = (int)Math.Min((top - bottom) / spacing, Wire.ParticleLimit);
+        var columns = (int)Math.Min((right - left) / spacing, Limits.Particles);
+        var rows = (int)Math.Min((top - bottom) / spacing, Limits.Particles);
         var random = new Random(1);
         float Shake() => (random.NextSingle() - 0.5f) * 0.1f * spacing;
         return [.. (from row in Enumerable.Range(0, rows)
                     from column in Enumerable.Range(0, columns)
                     select new Particle(
                         (float)(left + (column + 0.5) * spacing) + Shake(), (float)(bottom + (row + 0.5) * spacing) + Shake(), 0, 0, 1))
-            .Take(Wire.ParticleLimit)];
+            .Take(Limits.Particles)];
     }
 
     /// <summary>A pyramid of blocks with this many along its base, which rests at the given height.</summary>
