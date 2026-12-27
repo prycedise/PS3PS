@@ -22,7 +22,7 @@ Ready-made downloads for Windows and the PS3 are under
 ![Two spiral galaxies pulling each other apart](docs/images/gravity.png)
 
 These scenes are running on the PC's own solver, so the timings in them are not the PS3's. They are in
-[`scenes`](scenes): get the files, press Open in the designer, pick one, and press Run.
+the [`scenes`](scenes) folder, which also comes with the app: press Open, pick one, and press Run.
 
 ## Launch things
 
