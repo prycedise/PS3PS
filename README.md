@@ -37,8 +37,7 @@ it, so a rope from a fixed block to a ball makes a wrecking ball.
 
 To see it all at once, open `scenes/Jelly splash.ps3ps`.
 
-This runs on the PC and on the PS3. It is newer than release 1.1.0, so for now you have to build both the
-designer and the PS3 package from source.
+This runs on the PC and on the PS3. A PS3 needs the package from release 1.2.0 or newer.
 
 ## Launch things
 
@@ -104,7 +103,7 @@ The connection has no password or encryption, so only use it on a network you tr
 
 ## Use several PS3s
 
-1. Install the package on each PS3. `ps3ps-1.0.0.pkg` from the
+1. Install the package on each PS3. `ps3ps-1.2.0.pkg` from the
    [Releases](https://github.com/prycedise/PS3PS/releases) will do. All of them need custom firmware
    and must be on the same network as the PC.
 2. Start it on each one and note the address it shows.
