@@ -8,7 +8,8 @@ namespace Ps3ps.Designer;
 public sealed record Design(SceneKind Kind, SimulationSettings Settings, WorldSettings World, Particle[] Particles, Body[] Bodies)
 {
     public Scene ToScene() => new(Settings, Particles);
-    public World ToWorld() => new(Kind == SceneKind.Rigid ? WorldKind.Rigid : WorldKind.Liquid, World, Bodies, Particles);
+    public World ToWorld() => Kind == SceneKind.Rigid
+        ? new(WorldKind.Rigid, World, Bodies, Particles) : BodyParticles.MakeWorld(World, Bodies, Particles);
 }
 
 /// <summary>The particles and bodies being designed, with selection and undo.</summary>
@@ -111,7 +112,8 @@ public sealed class SceneDocument
     }
 
     // File format: JSON. Version 1 is a gravity scene, with each particle as [x, y, vx, vy, mass].
-    // Version 2 adds the other kinds, and each body as its fields in the order of the Body type.
+    // Version 2 adds the other kinds, and each body as its fields in the order of the Body type. The
+    // last two, material and softness, are left out if it is solid.
     private sealed record SceneFile(
         int Version, SimulationSettings? Settings, float[][] Particles,
         string? Kind = null, WorldSettings? World = null, float[][]? Bodies = null);
@@ -123,8 +125,12 @@ public sealed class SceneDocument
         var particles = design.Particles.Select(p => new[] { p.X, p.Y, p.Vx, p.Vy, p.Mass }).ToArray();
         var file = design.Kind == SceneKind.Gravity
             ? new SceneFile(1, design.Settings, particles)
-            : new SceneFile(2, null, particles, design.Kind.ToString(), design.World, [.. design.Bodies.Select(b => new[]
-                { b.X, b.Y, b.Angle, b.HalfWidth, b.HalfHeight, b.Vx, b.Vy, b.Spin, b.Density, b.Friction, b.Bounce })]);
+            : new SceneFile(2, null, particles, design.Kind.ToString(), design.World, [.. design.Bodies.Select(Fields)]);
+        static float[] Fields(Body b)
+        {
+            float[] all = [b.X, b.Y, b.Angle, b.HalfWidth, b.HalfHeight, b.Vx, b.Vy, b.Spin, b.Density, b.Friction, b.Bounce, (float)b.Material, b.Softness];
+            return b.Material == Material.Solid ? all[..11] : all;
+        }
         // Write beside the target first, so a failure cannot destroy the previous version.
         var temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(file, Json));
@@ -153,15 +159,17 @@ public sealed class SceneDocument
         }
         else
         {
-            if (file is not { World: not null, Bodies: not null } || file.Bodies.Any(b => b is not { Length: 11 }) ||
+            if (file is not { World: not null, Bodies: not null } || file.Bodies.Any(b => b is not { Length: 11 or 13 }) ||
                 !Enum.TryParse<SceneKind>(file.Kind, out var kind) || kind is not (SceneKind.Rigid or SceneKind.Liquid))
                 throw new InvalidDataException("This is not a PS3PS scene file.");
             design = new(kind, new(), file.World, particles, [.. file.Bodies.Select(b =>
-                new Body(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10]))]);
+                new Body(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10])
+                    { Material = b.Length > 11 ? (Material)b[11] : Material.Solid, Softness = b.Length > 11 ? b[12] : 0.5f })]);
             problem = design.ToWorld().Validate(Wire.BodyLimit, Wire.ParticleLimit);
         }
         // A scene without anything to simulate cannot run, but it is a fine thing to save and open.
-        var empty = design.Kind == SceneKind.Rigid ? design.Bodies.Length == 0 : particles.Length == 0;
+        var empty = design.Kind == SceneKind.Rigid ? design.Bodies.Length == 0
+            : particles.Length == 0 && Array.TrueForAll(design.Bodies, b => b.IsFixed);
         if (problem is not null && !empty) throw new InvalidDataException(problem);
         return design;
     }

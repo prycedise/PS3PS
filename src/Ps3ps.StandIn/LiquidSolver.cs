@@ -8,7 +8,7 @@ namespace Ps3ps.StandIn;
 /// so that nowhere is denser than the liquid at rest. Every pass only reads the results of the one
 /// before, so the particles can be shared out freely among the workers, or SPUs.
 /// </summary>
-public sealed class LiquidSolver : ISimulation
+public sealed partial class LiquidSolver : ISimulation
 {
     private const int Passes = 3;               // density corrections per substep
     private const int MaxNeighbours = 48;       // about 20 is normal
@@ -18,6 +18,7 @@ public sealed class LiquidSolver : ISimulation
     {
         public readonly float X = b.X, Y = b.Y, HalfWidth = b.HalfWidth, HalfHeight = b.HalfHeight;
         public readonly float Sin = MathF.Sin(b.Angle), Cos = MathF.Cos(b.Angle);
+        public readonly float Friction = b.Friction;
         public readonly float Bound = b.IsCircle ? b.HalfWidth : MathF.Sqrt(b.HalfWidth * b.HalfWidth + b.HalfHeight * b.HalfHeight);
     }
 
@@ -103,6 +104,7 @@ public sealed class LiquidSolver : ISimulation
         applyShift = w => Each(w, ApplyShift);
         updateVelocity = w => Each(w, UpdateVelocity);
         smoothVelocity = w => Each(w, SmoothVelocity);
+        if (world.Groups.Length > 0) bodies = new(this, world);
     }
 
     private void Each(int worker, Action<int, int> work)
@@ -111,7 +113,7 @@ public sealed class LiquidSolver : ISimulation
         work(from, to);
     }
 
-    public override string ToString() => $"{count} liquid particles, {obstacles.Length} bodies";
+    public override string ToString() => $"{count} liquid particles, {obstacles.Length} bodies{(bodies is null ? "" : $", {bodies.Count} moving")}";
 
     public void SetPointer(PointerState next) => pointer = next;
 
@@ -141,6 +143,11 @@ public sealed class LiquidSolver : ISimulation
         var start = Stopwatch.GetTimestamp();
         for (var s = 0; s < settings.StepsPerFrame * settings.Substeps; s++)
         {
+            if (bodies is not null)
+            {
+                neighbourTicks += bodies.Substep();
+                continue;
+            }
             pool.Run(predict);
             var neighbourStart = Stopwatch.GetTimestamp();
             SortIntoCells();
@@ -202,33 +209,35 @@ public sealed class LiquidSolver : ISimulation
 
     private void PushOut(ref float x, ref float y)
     {
-        foreach (ref readonly var o in obstacles.AsSpan())
-        {
-            float dx = x - o.X, dy = y - o.Y;
-            var reach = o.Bound + radius;
-            var d2 = dx * dx + dy * dy;
-            if (d2 >= reach * reach) continue;
-            if (o.HalfHeight == 0)
-            {
-                var d = MathF.Sqrt(MathF.Max(d2, 1e-12f));
-                (x, y) = (o.X + dx / d * reach, o.Y + dy / d * reach);
-                continue;
-            }
+        foreach (ref readonly var o in obstacles.AsSpan()) PushOut(in o, ref x, ref y);
+    }
 
-            float u = o.Cos * dx + o.Sin * dy, v = o.Cos * dy - o.Sin * dx;
-            float gapU = MathF.Abs(u) - o.HalfWidth, gapV = MathF.Abs(v) - o.HalfHeight;
-            if (gapU >= radius || gapV >= radius) continue;
-            if (gapU > 0 && gapV > 0) // off a corner
-            {
-                var d = MathF.Sqrt(gapU * gapU + gapV * gapV);
-                if (d >= radius) continue;
-                u += MathF.CopySign(gapU / d * (radius - d), u);
-                v += MathF.CopySign(gapV / d * (radius - d), v);
-            }
-            else if (gapU > gapV) u = MathF.CopySign(o.HalfWidth + radius, u);
-            else v = MathF.CopySign(o.HalfHeight + radius, v);
-            (x, y) = (o.X + o.Cos * u - o.Sin * v, o.Y + o.Sin * u + o.Cos * v);
+    private void PushOut(in Obstacle o, ref float x, ref float y)
+    {
+        float dx = x - o.X, dy = y - o.Y;
+        var reach = o.Bound + radius;
+        var d2 = dx * dx + dy * dy;
+        if (d2 >= reach * reach) return;
+        if (o.HalfHeight == 0)
+        {
+            var d = MathF.Sqrt(MathF.Max(d2, 1e-12f));
+            (x, y) = (o.X + dx / d * reach, o.Y + dy / d * reach);
+            return;
         }
+
+        float u = o.Cos * dx + o.Sin * dy, v = o.Cos * dy - o.Sin * dx;
+        float gapU = MathF.Abs(u) - o.HalfWidth, gapV = MathF.Abs(v) - o.HalfHeight;
+        if (gapU >= radius || gapV >= radius) return;
+        if (gapU > 0 && gapV > 0) // off a corner
+        {
+            var d = MathF.Sqrt(gapU * gapU + gapV * gapV);
+            if (d >= radius) return;
+            u += MathF.CopySign(gapU / d * (radius - d), u);
+            v += MathF.CopySign(gapV / d * (radius - d), v);
+        }
+        else if (gapU > gapV) u = MathF.CopySign(o.HalfWidth + radius, u);
+        else v = MathF.CopySign(o.HalfHeight + radius, v);
+        (x, y) = (o.X + o.Cos * u - o.Sin * v, o.Y + o.Sin * u + o.Cos * v);
     }
 
     // ---- Neighbours ----

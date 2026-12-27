@@ -49,13 +49,14 @@ public partial class MainWindow : Window
         (Tool.Box, Key.R, WithBodies, "Drag out a box"),
         (Tool.Circle, Key.C, WithBodies, "Drag from the centre of a circle to its edge"),
         (Tool.Wall, Key.W, WithBodies, "Drag a line to make a fixed wall or ramp"),
-        (Tool.Pyramid, Key.T, [SceneKind.Rigid], "Drag along the base of a pyramid of blocks"),
-        (Tool.Launch, Key.L, [SceneKind.Rigid], "Drag from a body to give it a starting speed; click it to stop it"),
+        (Tool.Rope, Key.O, [SceneKind.Liquid], "Drag a line to make a rope. An end inside something is tied to it"),
+        (Tool.Pyramid, Key.T, WithBodies, "Drag along the base of a pyramid of blocks"),
+        (Tool.Launch, Key.L, WithBodies, "Drag from a body to give it a starting speed; click it to stop it"),
         (Tool.Erase, Key.E, Everywhere, "Drag to remove what you touch"),
     ];
 
     private readonly Tab[] tabs =
-        [new(SceneKind.Gravity, "Gravity"), new(SceneKind.Rigid, "Rigid bodies"), new(SceneKind.Liquid, "Liquid")];
+        [new(SceneKind.Gravity, "Gravity"), new(SceneKind.Rigid, "Rigid bodies"), new(SceneKind.Liquid, "Liquid and soft")];
     private readonly Dictionary<Tool, RadioButton> toolButtons = [];
     private Tab tab;
     private SceneDocument document => tab.Document;
@@ -203,7 +204,7 @@ public partial class MainWindow : Window
             if (state != State.Starting) return; // the connection broke meanwhile
             StatusText.Text = (solverKind == Solver.Cluster
                 ? $"Running on {clientTarget}" : $"Running on {solver.Info.Name} ({solver.Info.Workers} workers)") +
-                (gravity ? "" : options.Kind == SceneKind.Rigid ? ". Grab things with the mouse." : ". Stir it with the mouse.");
+                (gravity ? "" : options.Kind == SceneKind.Rigid ? ". Grab things with the mouse." : ". Stir it, or grab things, with the mouse.");
             SetState(frames == 0 ? State.Running : State.Paused);
         }
         catch (Exception e) when (e is IOException or SocketException or TimeoutException or ProtocolException or ObjectDisposedException or FormatException)
@@ -463,12 +464,15 @@ public partial class MainWindow : Window
         Show(CentreMassField, Tool.Disk);
         Show(BlockSizeField, Tool.Pyramid);
         Show(ThicknessField, Tool.Wall);
-        // In a liquid, bodies are only obstacles.
-        Tool[] solid = options.Kind == SceneKind.Rigid ? [Tool.Box, Tool.Circle, Tool.Pyramid] : [];
-        Show(DensityField, solid);
-        Show(FrictionField, options.Kind == SceneKind.Rigid ? [.. solid, Tool.Wall] : []);
-        Show(BounceField, options.Kind == SceneKind.Rigid ? [.. solid, Tool.Wall] : []);
-        Show(FixedField, solid);
+        // Nothing in the gravity tab uses these tools.
+        Tool[] shapes = [Tool.Box, Tool.Circle, Tool.Pyramid];
+        var rigid = options.Kind == SceneKind.Rigid;
+        Show(MaterialField, rigid ? [] : shapes);
+        Show(SoftnessField, rigid ? [] : shapes);
+        Show(DensityField, [.. shapes, Tool.Rope]);
+        Show(FrictionField, [.. shapes, Tool.Rope, Tool.Wall]);
+        Show(BounceField, rigid ? [.. shapes, Tool.Wall] : []);
+        Show(FixedField, rigid ? shapes : []);
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)

@@ -6,7 +6,7 @@ using Ps3ps.Protocol;
 
 namespace Ps3ps.Designer;
 
-public enum Tool { Select, Particle, Brush, Disk, Box, Circle, Wall, Pyramid, Launch, Fill, Erase }
+public enum Tool { Select, Particle, Brush, Disk, Box, Circle, Wall, Rope, Pyramid, Launch, Fill, Erase }
 
 /// <summary>Which world point is in the middle, and how many device-independent pixels a unit takes.</summary>
 public readonly record struct View(double X, double Y, double Zoom);
@@ -42,6 +42,7 @@ public sealed class SceneCanvas : FrameworkElement
 
     private float[]? playback;
     private int playbackCount, playbackStride = 2;
+    private readonly Dictionary<int, (int First, int Count, int Edge, bool IsLine)> moving = []; // bodies among liquid, in the playback
     private float[] earlier = [];       // the frame before, for the speed of the liquid
     private float[] speeds = [];
 
@@ -123,8 +124,27 @@ public sealed class SceneCanvas : FrameworkElement
         playback = positions;
         playbackStride = stride;
         playbackCount = Math.Min(count, options.Kind == SceneKind.Rigid ? document.Bodies.Count : document.Particles.Count);
-        if (options.Kind == SceneKind.Liquid) MeasureSpeeds(starting, seconds);
+        if (options.Kind == SceneKind.Liquid)
+        {
+            if (starting) FindMovingBodies(count);
+            MeasureSpeeds(starting, seconds);
+        }
         Redraw();
+    }
+
+    /// <summary>The particles of the bodies come after the liquid, in the order that BodyParticles puts them.</summary>
+    private void FindMovingBodies(int count)
+    {
+        moving.Clear();
+        var next = document.Particles.Count;
+        for (var i = 0; i < document.Bodies.Count; i++)
+        {
+            if (document.Bodies[i].IsFixed) continue;
+            var (points, edge, isLine) = BodyParticles.Fill(document.Bodies[i], options.Spacing);
+            if (next + points.Count > count) return;
+            moving[i] = (next, points.Count, edge, isLine);
+            next += points.Count;
+        }
     }
 
     private void MeasureSpeeds(bool starting, double seconds)
@@ -180,8 +200,28 @@ public sealed class SceneCanvas : FrameworkElement
     private Body BodyAt(int i)
     {
         var b = document.Bodies[i];
+        if (playback is not null && moving.TryGetValue(i, out var at) && options.Kind == SceneKind.Liquid) return Fit(b, at.First, at.Count);
         if (playback is null || playbackStride != 4 || i >= playbackCount) return b;
         return b with { X = playback[i * 4], Y = playback[i * 4 + 1], Angle = playback[i * 4 + 2] };
+    }
+
+    /// <summary>Where a solid body is, going by its particles.</summary>
+    private Body Fit(Body b, int first, int count)
+    {
+        var points = BodyParticles.Fill(b, options.Spacing).Points;
+        float x = 0, y = 0, u = 0, v = 0, along = 0, across = 0;
+        for (var i = 0; i < count; i++)
+        {
+            (x, y) = (x + playback![(first + i) * 2] / count, y + playback[(first + i) * 2 + 1] / count);
+            (u, v) = (u + points[i].U / count, v + points[i].V / count);
+        }
+        for (var i = 0; i < count; i++)
+        {
+            float px = playback![(first + i) * 2] - x, py = playback[(first + i) * 2 + 1] - y, pu = points[i].U - u, pv = points[i].V - v;
+            along += pu * px + pv * py;
+            across += pu * py - pv * px;
+        }
+        return b with { X = x, Y = y, Angle = MathF.Atan2(across, along) };
     }
 
     private (float X, float Y) PositionOf(int i)
@@ -260,9 +300,14 @@ public sealed class SceneCanvas : FrameworkElement
         }
         for (var i = 0; i < document.Bodies.Count; i++)
         {
+            if (document.Bodies[i] is { IsFixed: false, Material: not Material.Solid })
+            {
+                DrawSoft(dc, i);
+                continue;
+            }
             var b = BodyAt(i);
             if (!float.IsFinite(b.X + b.Y + b.Angle)) continue;
-            var colour = playback is null && document.Selected.Contains(i) ? 1 : b.IsFixed ? 0 : 2 + i % (BodyFills.Length - 2);
+            var colour = playback is null && document.Selected.Contains(i) ? 1 : b.IsFixed ? 0 : ColourOf(i);
             Outline(pens[colour], b);
         }
         for (var i = 0; i < shapes.Length; i++)
@@ -273,16 +318,63 @@ public sealed class SceneCanvas : FrameworkElement
         }
     }
 
+    /// <summary>
+    /// Soft bodies and ropes, along the middles of their outermost particles. A round pen as wide as a
+    /// particle makes up for the rest.
+    /// </summary>
+    private void DrawSoft(DrawingContext dc, int index)
+    {
+        var b = document.Bodies[index];
+        Point[] outline;
+        bool isLine;
+        if (playback is not null && moving.TryGetValue(index, out var at))
+        {
+            outline = [.. Enumerable.Range(at.First, at.Edge).Select(i => ToScreen(playback[i * 2], playback[i * 2 + 1]))];
+            isLine = at.IsLine;
+        }
+        else
+        {
+            // Only the outline matters, so a coarse filling will do when a body has very many particles.
+            var spacing = b.Material == Material.Rope ? options.Spacing : Math.Max(options.Spacing, Math.Max(b.HalfWidth, b.HalfHeight) / 100);
+            (var points, var edge, isLine) = BodyParticles.Fill(b, spacing);
+            var (sin, cos) = MathF.SinCos(b.Angle);
+            outline = [.. points.Take(edge).Select(p => ToScreen(b.X + cos * p.U - sin * p.V, b.Y + sin * p.U + cos * p.V))];
+        }
+        if (!Array.TrueForAll(outline, p => double.IsFinite(p.X) && double.IsFinite(p.Y))) return;
+
+        var shape = new StreamGeometry();
+        using (var pen = shape.Open())
+        {
+            pen.BeginFigure(outline[0], isFilled: !isLine, isClosed: !isLine);
+            pen.PolyLineTo(outline.Length > 1 ? outline[1..] : [outline[0] + new Vector(0.01, 0)], true, true);
+        }
+        shape.Freeze();
+        var fill = BodyFills[playback is null && document.Selected.Contains(index) ? 1 : ColourOf(index)];
+        var width = Math.Max(2, (isLine && b.Material != Material.Rope && !b.IsCircle ? 2 * Math.Min(b.HalfWidth, b.HalfHeight) : options.Spacing) * zoom);
+        dc.DrawGeometry(null, RoundPen(BodyPen.Brush, width + 2), shape);
+        dc.DrawGeometry(isLine ? null : fill, RoundPen(fill, width), shape);
+    }
+
+    private static Pen RoundPen(Brush brush, double width) => Frozen(new Pen(brush, width)
+        { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round });
+
     /// <summary>An arrow on every body that starts with a speed.</summary>
     private void DrawLaunches(DrawingContext dc)
     {
-        if (IsPlaying || options.Kind != SceneKind.Rigid) return;
+        if (IsPlaying || IsGravity) return;
         for (var i = 0; i < document.Bodies.Count; i++)
         {
             var b = document.Bodies[i];
             if (b.IsFixed || (b.Vx == 0 && b.Vy == 0) || (drag == Drag.Launch && LaunchesWith(i))) continue;
             DrawArrow(dc, LaunchPen, ToScreen(b.X, b.Y), ToScreen(b.X + b.Vx / LaunchScale, b.Y + b.Vy / LaunchScale));
         }
+    }
+
+    /// <summary>One of a few, but nothing as blue as the water in it.</summary>
+    private int ColourOf(int body)
+    {
+        var first = options.Kind == SceneKind.Liquid ? 3 : 2;
+        return first + body % (BodyFills.Length - first);
     }
 
     private void Outline(StreamGeometryContext pen, Body b)
@@ -412,7 +504,7 @@ public sealed class SceneCanvas : FrameworkElement
             case Drag.Shape when tool is Tool.Box or Tool.Fill:
                 dc.DrawRectangle(MarqueeFill, ToolPen, new(dragStart, mouse));
                 return;
-            case Drag.Shape when tool is Tool.Wall or Tool.Pyramid:
+            case Drag.Shape when tool is Tool.Wall or Tool.Rope or Tool.Pyramid:
                 dc.DrawLine(ToolPen, dragStart, mouse);
                 return;
             case Drag.Shape:
@@ -491,7 +583,7 @@ public sealed class SceneCanvas : FrameworkElement
         {
             case Tool.Particle:
                 return Drag.Place;
-            case Tool.Disk or Tool.Box or Tool.Circle or Tool.Wall or Tool.Pyramid or Tool.Fill:
+            case Tool.Disk or Tool.Box or Tool.Circle or Tool.Wall or Tool.Rope or Tool.Pyramid or Tool.Fill:
                 return Drag.Shape;
             case Tool.Brush:
                 document.Checkpoint();
@@ -627,11 +719,15 @@ public sealed class SceneCanvas : FrameworkElement
             Tool.Circle => [options.Body(from.X, from.Y, Math.Max(least, across.Length), 0)],
             Tool.Wall => [options.Body(centre.X, centre.Y, across.Length / 2 + options.Thickness / 2, options.Thickness / 2,
                 Math.Atan2(across.Y, across.X), isFixed: true)],
+            Tool.Rope => [options.Rope(centre.X, centre.Y, Math.Max(options.Spacing / 2, across.Length / 2), Math.Atan2(across.Y, across.X))],
             Tool.Pyramid => SceneDocument.Pyramid(left,
                 (int)Math.Clamp((width / options.BlockSize - 1) / 1.05 + 1, 1, 90), from.Y, options), // 90 rows is about the body limit
             _ => [options.Body(centre.X, centre.Y, Math.Max(least, width / 2), Math.Max(least, height / 2))],
         };
         document.Checkpoint();
+        // Liquid inside a body would be shot out when the run starts.
+        if (options.Kind == SceneKind.Liquid)
+            document.Particles.RemoveAll(p => Array.Exists(bodies, b => b.Distance(p.X, p.Y) <= options.Spacing / 2));
         if (!document.Add(bodies)) Message?.Invoke($"A scene can hold at most {Wire.BodyLimit} bodies.");
     }
 

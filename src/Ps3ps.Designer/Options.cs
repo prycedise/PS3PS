@@ -49,6 +49,7 @@ public sealed class Options(SceneKind kind = SceneKind.Gravity) : INotifyPropert
     public float Viscosity { get => world.Viscosity; set => Edit(world with { Viscosity = Between(0, 1, value) }); }
 
     // Every tab has these.
+    private bool IsLiquid => kind == SceneKind.Liquid;
     private bool IsGravity => kind == SceneKind.Gravity;
 
     public float TimeStep
@@ -108,17 +109,30 @@ public sealed class Options(SceneKind kind = SceneKind.Gravity) : INotifyPropert
     // For bodies
     private float density = 1, friction = 0.6f, bounce = 0.1f, thickness = 0.3f, blockSize = 0.8f;
 
-    public float Density { get => density; set => density = Between(1e-6f, 1e6f, value); }
+    public float Density { get => density; set => density = IsLiquid ? Between(0.05f, 50, value) : Between(1e-6f, 1e6f, value); }
     public float Friction { get => friction; set => friction = Between(0, 100, value); }
     public float Bounce { get => bounce; set => bounce = Between(0, 1, value); }
     public float Thickness { get => thickness; set => thickness = Between(0.02f, 1000, value); }
     public float BlockSize { get => blockSize; set => blockSize = Between(0.02f, 1000, value); }
     public bool Fixed { get; set; }
 
-    /// <summary>A body made of the chosen material. Bodies in a liquid are always fixed.</summary>
+    // For bodies among liquid
+    private float softness = 0.5f;
+
+    /// <summary>0 = fixed in place, 1 = solid, 2 = soft: the order in the list.</summary>
+    public int MaterialChoice { get; set; } = 2;
+    public float Softness { get => softness; set => softness = Between(0, 1, value); }
+
+    /// <summary>A body made of the chosen material.</summary>
     public Body Body(double x, double y, double halfWidth, double halfHeight, double angle = 0, bool isFixed = false) =>
         new((float)x, (float)y, (float)angle, (float)halfWidth, (float)halfHeight, 0, 0, 0,
-            isFixed || Fixed || kind == SceneKind.Liquid ? 0 : density, friction, bounce);
+            isFixed || (IsLiquid ? MaterialChoice == 0 : Fixed) ? 0 : density, friction, bounce,
+            IsLiquid && !isFixed && MaterialChoice == 2 ? Material.Soft : Material.Solid, softness);
+
+    /// <summary>A rope is as thick as the particles that it is made of.</summary>
+    public Body Rope(double x, double y, double halfLength, double angle) =>
+        new((float)x, (float)y, (float)angle, (float)halfLength, Math.Max(Protocol.World.SmallestSize, Spacing / 2), 0, 0, 0,
+            density, friction, 0, Material.Rope);
 
     private void Edit(WorldSettings changed)
     {

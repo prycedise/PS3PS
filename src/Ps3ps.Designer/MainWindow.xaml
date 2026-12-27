@@ -112,7 +112,19 @@
                             <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Thickness" Text="{Binding Thickness, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBlock Text="Thickness" Style="{StaticResource Label}" />
                         </DockPanel>
-                        <DockPanel x:Name="DensityField" Style="{StaticResource Field}">
+                        <DockPanel x:Name="MaterialField" Style="{StaticResource Field}">
+                            <ComboBox Width="110" DockPanel.Dock="Right" HorizontalAlignment="Right" AutomationProperties.Name="Material" SelectedIndex="{Binding MaterialChoice}">
+                                <ComboBoxItem Content="Fixed" ToolTip="Never moves" />
+                                <ComboBoxItem Content="Solid" ToolTip="Moves, but keeps its shape" />
+                                <ComboBoxItem Content="Soft" ToolTip="Squashes and wobbles" />
+                            </ComboBox>
+                            <TextBlock Text="Material" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="SoftnessField" Style="{StaticResource Field}" ToolTip="0 = firm, 1 = very wobbly. For soft things only.">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Softness" Text="{Binding Softness, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Softness" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="DensityField" Style="{StaticResource Field}" ToolTip="Next to liquid, less than 1 floats and more sinks">
                             <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Density" Text="{Binding Density, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBlock Text="Density" Style="{StaticResource Label}" />
                         </DockPanel>

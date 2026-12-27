@@ -35,6 +35,7 @@ public sealed record SolverInfo(
     public int ParticlesAsNode => MaxNodeParticles > 0 ? MaxNodeParticles : MaxParticles;
     public int BodiesIn(WorldKind kind) => kind == WorldKind.Liquid && MaxObstacles > 0 ? MaxObstacles : MaxBodies;
     public bool Supports(WorldKind kind) => (Kinds >> (int)kind & 1) != 0;
+    public bool MovesBodiesInLiquid => (Kinds & 8) != 0;
     public bool IsNode => (Kinds & 1) != 0;
 }
 
@@ -85,6 +86,7 @@ public static class Wire
     private const int NodeHeaderSize = 16;
     public const int WorldHeaderSize = 64;
     public const int BodySize = 48;
+    public const int GroupSize = 32;
     public const int PointerSize = 16;
     public const int HeaderSize = 16;
     public const int WelcomeSize = 48;
@@ -268,7 +270,7 @@ public static class Wire
     public static byte[] EncodeWorld(World world)
     {
         var (bodies, particles, s) = (world.Bodies, world.Particles, world.Settings);
-        var d = new byte[WorldHeaderSize + bodies.Length * BodySize + particles.Length * 16];
+        var d = new byte[WorldHeaderSize + bodies.Length * BodySize + particles.Length * 16 + world.Groups.Length * GroupSize];
         PutU32(d, 0, (uint)world.Kind);
         PutU32(d, 4, (uint)bodies.Length);
         PutU32(d, 8, (uint)particles.Length);
@@ -280,6 +282,7 @@ public static class Wire
         PutU32(d, 32, (uint)s.Substeps);
         PutF32(d, 36, s.Spacing);
         PutF32(d, 40, s.Viscosity);
+        PutU32(d, 44, (uint)world.Groups.Length);
 
         var at = WorldHeaderSize;
         foreach (var b in bodies)
@@ -297,15 +300,27 @@ public static class Wire
             PutF32(d, at + 12, p.Vy);
             at += 16;
         }
+        foreach (var g in world.Groups)
+        {
+            PutU32(d, at, (uint)g.First);
+            PutU32(d, at + 4, (uint)g.Count);
+            PutU32(d, at + 8, (uint)g.Material);
+            PutF32(d, at + 12, g.Mass);
+            PutF32(d, at + 16, g.Volume);
+            PutF32(d, at + 20, g.Stiffness);
+            PutF32(d, at + 24, g.Friction);
+            PutU32(d, at + 28, (uint)g.Edge);
+            at += GroupSize;
+        }
         return d;
     }
 
     public static World DecodeWorld(ReadOnlySpan<byte> s)
     {
         Expect(s.Length >= WorldHeaderSize, "LOAD_WORLD");
-        uint bodyCount = U32(s, 4), particleCount = U32(s, 8);
-        Expect(bodyCount <= BodyLimit && particleCount <= ParticleLimit &&
-            s.Length == WorldHeaderSize + bodyCount * BodySize + particleCount * 16, "LOAD_WORLD");
+        uint bodyCount = U32(s, 4), particleCount = U32(s, 8), groupCount = U32(s, 44);
+        Expect(bodyCount <= BodyLimit && groupCount <= ParticleLimit && particleCount <= ParticleLimit &&
+            s.Length == WorldHeaderSize + bodyCount * BodySize + particleCount * 16 + groupCount * GroupSize, "LOAD_WORLD");
 
         var settings = new WorldSettings
         {
@@ -328,7 +343,14 @@ public static class Wire
         var particles = new Particle[particleCount];
         for (var i = 0; i < particles.Length; i++, at += 16)
             particles[i] = new(F32(s, at), F32(s, at + 4), F32(s, at + 8), F32(s, at + 12), 1);
-        return new((WorldKind)U32(s, 0), settings, bodies, particles);
+        var groups = new Group[groupCount];
+        for (var i = 0; i < groups.Length; i++, at += GroupSize)
+        {
+            // Too large ones turn negative, which World.Validate rejects.
+            groups[i] = new(unchecked((int)U32(s, at)), unchecked((int)U32(s, at + 4)), unchecked((int)U32(s, at + 28)), (Material)U32(s, at + 8),
+                F32(s, at + 12), F32(s, at + 16), F32(s, at + 20), F32(s, at + 24));
+        }
+        return new((WorldKind)U32(s, 0), settings, bodies, particles) { Groups = groups };
     }
 
     // ---- Clusters. All arrays are padded to a multiple of NodeChunk. ----

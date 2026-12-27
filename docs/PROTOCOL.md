@@ -48,7 +48,7 @@ Types from 8 on were added after the first PS3 app. WELCOME says whether a solve
 | 0 | u32 | most particles the solver accepts |
 | 4 | u32 | workers available (1–6) |
 | 8 | u16 | most particles, padding included, as a node of a cluster, in units of 32; 0 = the same as at offset 0 |
-| 10 | u16 | kinds of world accepted by LOAD_WORLD, and more: bit 0 (value 1) = can be a node of a cluster, bit 1 (value 2) = rigid, bit 2 (value 4) = liquid. 0 = LOAD only |
+| 10 | u16 | kinds of world accepted by LOAD_WORLD, and more: bit 0 (value 1) = can be a node of a cluster, bit 1 (value 2) = rigid, bit 2 (value 4) = liquid, bit 3 (value 8) = groups in a liquid world. 0 = LOAD only |
 | 12 | u16 | most bodies in a liquid world, 0 = the same as in a rigid one |
 | 14 | u16 | most bodies in a rigid world |
 | 16 | char[32] | solver name, UTF-8, zero padded |
@@ -83,14 +83,32 @@ Types from 8 on were added after the first PS3 app. WELCOME says whether a solve
 | 32 | u32 | substeps per step (1–50) |
 | 36 | f32 | liquid: distance between particles at rest |
 | 40 | f32 | liquid: viscosity (0–1) |
-| 44 | u32[5] | reserved |
+| 44 | u32 | group count M; only for solvers that accept groups, else 0 |
+| 48 | u32[4] | reserved |
 | 64 | body × B | 48 bytes each, see below |
 | 64 + 48B | f32[4] × N | x, y, vx, vy |
+| 64 + 48B + 16N | group × M | 32 bytes each, see below |
 
 A body is 12 × f32: x, y, angle, half width, half height, vx, vy, spin, density, friction,
 bounce, reserved. Angles are in radians, counterclockwise. A half height of 0 makes a circle
 whose radius is the half width. A density of 0 makes a body that never moves. All bodies in a
 liquid world must be fixed.
+
+A group is a moving body among liquid: a run of particles that hold together. The places of its
+particles are its shape at rest. Groups follow each other without gaps after the liquid, up to the last
+particle, so FRAME needs nothing new. The client makes the particles (`BodyParticles` in
+`src/Ps3ps.Protocol/Groups.cs`); the solver never sees boxes or circles.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | first particle |
+| 4 | u32 | particle count, at least 1 |
+| 8 | u32 | material: 0 = solid, 1 = soft, 2 = rope |
+| 12 | f32 | mass of each particle; a particle of liquid has 1 |
+| 16 | f32 | volume of each particle, as a share of a particle of liquid |
+| 20 | f32 | soft: how much of the way back to its shape it goes per substep (0–1) |
+| 24 | f32 | friction |
+| 28 | u32 | how many of the first particles go around its edge, in order |
 
 ### POINTER
 
@@ -101,7 +119,7 @@ liquid world must be fixed.
 | 12 | u32 | reserved |
 
 Takes effect from the next frame. In a rigid world, pressing on a moving body grabs it there by
-a spring; in a liquid, it pulls nearby particles. Send it only to solvers that accept worlds.
+a spring; in a liquid, it grabs the group there, or else pulls nearby liquid. Send it only to solvers that accept worlds.
 
 ### NODE_LOAD, ACCELERATE, ACCELERATIONS
 
@@ -206,3 +224,9 @@ contacts are solved. The stand-in is the reference.
   for the first frames. They differ a little where liquid starts out squashed, such as
   inside a body: the stand-in lists neighbours once per substep, while the PS3 looks again at
   every correction.
+- **Groups in a liquid** (`LiquidSolver.Bodies.cs`), on the stand-in only so far: solid and soft
+  bodies and ropes. In each correction the liquid also presses on the particles of groups, by their
+  volume and mass; particles of different groups push each other apart, with friction; and then every
+  group goes back to its shape: a solid exactly, a soft body part of the way, a rope to the length of
+  its links. A particle of a rope that starts inside a fixed body stays there, and an end that
+  starts within one spacing of a particle of another group is tied to that body, at the point where it starts.

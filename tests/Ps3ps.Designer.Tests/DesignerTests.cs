@@ -207,11 +207,53 @@ public class DesignerTests
     {
         options.Spacing = 2;
         document.Reset([], [options.Body(10, 10, 5, 0)]);
-        Assert.True(document.Bodies[0].IsFixed);
         canvas.Tool = Tool.Fill;
         Drag(canvas, new(300, 200), new(330.01, 169.99)); // 20 x 20 units
         Assert.InRange(document.Particles.Count, 60, 90); // 100 cells, less a circle of radius 6
         Assert.All(document.Particles, p => Assert.True(document.Bodies[0].Distance(p.X, p.Y) > 1));
+
+        var before = document.Particles.Count;
+        canvas.Tool = Tool.Box; // and a body makes room for itself
+        Drag(canvas, new(300, 200), new(307.5, 192.5));
+        Assert.InRange(document.Particles.Count, before - 16, before - 6);
+        Assert.All(document.Particles, p => Assert.True(document.Bodies[1].Distance(p.X, p.Y) > 1));
+        document.Undo();
+        Assert.Equal((before, 1), (document.Particles.Count, document.Bodies.Count));
+    }, SceneKind.Liquid);
+
+    [Fact]
+    public void MaterialsAndRopes() => WithCanvas((canvas, document, options) =>
+    {
+        options.Spacing = 2;
+        (options.Density, options.Softness) = (0.5f, 0.7f);
+        canvas.Tool = Tool.Box;
+        for (options.MaterialChoice = 0; options.MaterialChoice < 3; options.MaterialChoice++)
+            Drag(canvas, new(300 + 60 * options.MaterialChoice, 200), new(330 + 60 * options.MaterialChoice, 170));
+        canvas.Tool = Tool.Rope;
+        Drag(canvas, new(300, 300), new(330, 300));
+        canvas.Tool = Tool.Launch;
+        Drag(canvas, new(435, 185), new(435, 155));
+        var b = document.Bodies;
+        Assert.Equal([(0f, Material.Solid), (0.5f, Material.Solid), (0.5f, Material.Soft), (0.5f, Material.Rope)], b.Select(x => (x.Density, x.Material)));
+        Assert.Equal((0.7f, 80f), (b[2].Softness, MathF.Round(b[2].Vy, 3)));
+        Assert.Equal((10, 0, 1), (b[3].HalfWidth, b[3].Angle, b[3].HalfHeight));
+
+        // Playback moves the solid body and draws the others without trouble.
+        var world = new Design(SceneKind.Liquid, new(), options.World, [], [.. b]).ToWorld();
+        Assert.Null(world.Validate(100, 8192));
+        Assert.Equal(3, world.Groups.Length);
+        var positions = world.Particles.SelectMany(p => new[] { p.X + 7, p.Y - 3 }).ToArray();
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap(600, 400, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        canvas.ShowDesign();
+        canvas.UpdateLayout();
+        image.Render(canvas);
+        canvas.ShowPlayback(positions, world.Particles.Length);
+        canvas.UpdateLayout();
+        image.Render(canvas);
+        var pixel = new byte[4];
+        var middle = canvas.ToScreen(b[2].X + 7, b[2].Y - 3);
+        image.CopyPixels(new((int)middle.X, (int)middle.Y, 1, 1), pixel, 4, 0);
+        Assert.True(pixel[0] + pixel[1] + pixel[2] > 300); // the jelly is there, not the background
     }, SceneKind.Liquid);
 
     [Fact]
@@ -262,7 +304,7 @@ public class DesignerTests
             {
                 new(SceneKind.Gravity, new() { Gravity = 0.1f, Workers = 3 }, new(), [new(0.1f, -2, 3e-7f, 4e9f, 5)], []),
                 new(SceneKind.Rigid, new(), new() { Gravity = 0.1f }, [], [new(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0.5f)]),
-                new(SceneKind.Liquid, new(), new() { Spacing = 0.1f }, [new(1, 2, 3, 4, 1)], [new(1, 2, 3, 4, 0, 0, 0, 0, 0, 1, 0)]),
+                new(SceneKind.Liquid, new(), new() { Spacing = 0.1f }, [new(1, 2, 3, 4, 1)], [new(1, 2, 3, 4, 0, 0, 0, 0, 0, 1, 0), new(1, 2, 3, 0.4f, 0.5f, 6, 7, 8, 9, 1, 0, Material.Soft, 0.3f)]),
             })
             {
                 SceneDocument.Save(path, design);

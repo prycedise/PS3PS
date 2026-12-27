@@ -6,6 +6,8 @@ result live. The PC does the drawing; up to six SPUs do the physics.
 - **Gravity**: every particle pulls on every other one.
 - **Rigid bodies**: boxes and circles with friction, bounce and stacking. Grab them with the mouse.
 - **Liquid**: position based fluid that flows around obstacles. Stir it with the mouse.
+- **Soft bodies**: jellies, ropes and solid things that float, sink and splash in the liquid. On the PC
+  only so far.
 - **Cluster**: gravity shared between the PC and one or more other machines, such as a PS3.
 
 No PS3? The designer has its own solver, so everything also runs on the PC alone.
@@ -24,11 +26,26 @@ Ready-made downloads for Windows and the PS3 are under
 These scenes are running on the PC's own solver, so the timings in them are not the PS3's. They are in
 the [`scenes`](scenes) folder, which also comes with the app: press Open, pick one, and press Run.
 
+## Jellies, ropes and floating things
+
+![A ball on a rope swinging into a tower of jellies above a pool](docs/images/soft-bodies.png)
+
+In the Liquid and soft tab, choose Box or Circle and pick a material: fixed, solid or soft. Density 1 is as
+heavy as the liquid, so less floats and more sinks. Softness goes from 0, firm, to 1, very wobbly.
+
+The Rope tool (O) makes a rope along the line that you drag. An end that is inside something is tied to
+it, so a rope from a fixed block to a ball makes a wrecking ball.
+
+To see it all at once, open `scenes/Jelly splash.ps3ps`.
+
+This runs on the PC. The PS3 app cannot do it yet, and the designer says so if you try; plain liquid
+still runs on both. It is newer than release 1.1.0, so for now you have to build it from source.
+
 ## Launch things
 
-In the Rigid bodies tab, choose Launch (or press L) and drag from a box or circle. The arrow shows where
-it will go and how fast when you press Run; a longer arrow is faster. Click a body to stop it again. To
-launch several together, select them first with Select.
+In the Rigid bodies tab, or with things that move in the Liquid and soft tab, choose Launch (or press L)
+and drag from a box or circle. The arrow shows where it will go and how fast when you press Run; a longer
+arrow is faster. Click a body to stop it again. To launch several together, select them first with Select.
 
 ![A ball with an arrow that points at a pyramid of boxes](docs/images/launch.png)
 

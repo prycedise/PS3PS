@@ -37,7 +37,7 @@ public sealed class StandInServer : IDisposable
         var workers = Math.Min(Wire.MaxWorkers, Environment.ProcessorCount);
         info = nodes is null
             ? new("Stand-in", maxParticles ?? DefaultMaxParticles, workers, Wire.BodyLimit,
-                1 | 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid, 0, Wire.ParticleLimit)
+                1 | 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid | 8, 0, Wire.ParticleLimit)
             : new("Cluster", maxParticles ?? Wire.ParticleLimit, workers);
         listener = new TcpListener(address, port);
         listener.Start();
