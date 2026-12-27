@@ -21,9 +21,22 @@ Measured on a real console with six SPUs. A steady 60 frames per second leaves 1
 | Pyramid of 1830 boxes | 4.0 ms |
 | Heap of 2000 boxes and circles | 4.6 ms |
 
-On its own the PS3 takes up to 8192 particles or 2000 bodies. In a cluster it can work on gravity
-between up to 32768 particles. Sending the positions around takes time too, so the cluster keeps
-checking whether each machine helps, and leaves out those that only slow it down.
+On its own the PS3 takes up to 8192 particles or 2000 bodies.
+
+### Cluster
+
+In a cluster, the PS3 can work on gravity between up to 32768 particles. These are times per step
+with a Core i5-11400F using six threads, alone and together with one PS3 over gigabit Ethernet:
+
+| Particles | PC alone | PC and PS3 | Steps per second |
+|---|---|---|---|
+| 1024 | 0.13 ms | 0.1 ms, PS3 left out | |
+| 8192 | 6.7–7.3 ms | 6.3 ms | about 143 → 159 |
+| 16384 | 27.7 ms | 20.8 ms | 36 → 48 |
+| 32768 | 108 ms | 76 ms | 9 → 13 |
+
+Sending the positions around takes time too, so in small scenes the PS3 would only slow things
+down. The cluster keeps checking whether each machine helps, and leaves out those that do not.
 
 ## Run it on the PC
 
