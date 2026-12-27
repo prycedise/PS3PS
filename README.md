@@ -10,6 +10,9 @@ result live. The PC does the drawing; up to six SPUs do the physics.
 
 No PS3? The designer has its own solver, so everything also runs on the PC alone.
 
+Ready-made downloads for Windows and the PS3 are under
+[Releases](https://github.com/prycedise/PS3PS/releases). To build it yourself, read on.
+
 ## Speed
 
 Measured on a real console with six SPUs. A steady 60 frames per second leaves 16.7 ms per step.
