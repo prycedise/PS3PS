@@ -42,14 +42,14 @@ void liquid_command(uint32_t command);
 void bodies_command(uint32_t command);
 void rigid_command(uint32_t command);
 
-static inline float add_up(vec_float4 v)
+static inline __attribute__((always_inline)) float add_up(vec_float4 v)
 {
 	return spu_extract(v, 0) + spu_extract(v, 1) + spu_extract(v, 2) + spu_extract(v, 3);
 }
 
 /* 1 / sqrt(v). The estimate is good to 12 bits; one Newton-Raphson step makes it nearly full
  * single precision. */
-static inline vec_float4 inverse_root(vec_float4 v)
+static inline __attribute__((always_inline)) vec_float4 inverse_root(vec_float4 v)
 {
 	const vec_float4 e = spu_rsqrte(v);
 	const vec_float4 error = spu_nmsub(spu_mul(v, e), e, spu_splats(1.0f));

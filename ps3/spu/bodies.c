@@ -5,6 +5,9 @@
 #include "liquid.h"
 
 #define FLAT            (4 * VECTORS)           /* vectors in all of big[] */
+/* Where most of the time goes; the rest of this file is compiled to be small. */
+#define FAST            __attribute__((noinline, optimize("O2")))
+
 #define OWN             0x8000                  /* a candidate from the same body */
 #define SQUASHED        0.9f                    /* those touch below this share of the squared spacing */
 
@@ -26,8 +29,21 @@ static inline float root(float v)
 	return spu_extract(spu_mul(s, inverse_root(s)), 0);
 }
 
+/* v + d, rounded to the nearest number. An SPU always rounds towards zero, which in thousands of
+ * small steps would drag bodies towards the origin. */
+static inline __attribute__((always_inline)) vec_float4 add_nearest(vec_float4 v, vec_float4 d)
+{
+	const vec_float4 sum = spu_add(v, d), lost = spu_add(spu_sub(v, sum), d);
+	return spu_add(sum, spu_add(lost, lost));
+}
+
+static inline float add_nearest1(float v, float d)
+{
+	return spu_extract(add_nearest(spu_splats(v), spu_splats(d)), 0);
+}
+
 /* 1 / v, for v > 0 */
-static inline vec_float4 inverse_of(vec_float4 v)
+static inline __attribute__((always_inline)) vec_float4 inverse_of(vec_float4 v)
 {
 	const vec_float4 r = inverse_root(v);
 	return spu_mul(r, r);
@@ -39,19 +55,19 @@ static inline float limit(float v, float most)
 }
 
 /* Which of the four particles from i on are among the first n. */
-static inline vec_uint4 real_ones(uint32_t i, uint32_t n)
+static inline __attribute__((always_inline)) vec_uint4 real_ones(uint32_t i, uint32_t n)
 {
 	const vec_int4 lanes = { 0, 1, 2, 3 };
 	return spu_cmpgt(spu_splats((int)n), spu_add(spu_splats((int)i), lanes));
 }
 
-static inline vec_float4 keep(vec_float4 v, vec_uint4 which)
+static inline __attribute__((always_inline)) vec_float4 keep(vec_float4 v, vec_uint4 which)
 {
 	return spu_and(v, (vec_float4)which);
 }
 
 /* Four rows to four columns, and back. */
-static inline void turn_over(vec_float4 *p, vec_float4 *q, vec_float4 *r, vec_float4 *s)
+static inline __attribute__((always_inline)) void turn_over(vec_float4 *p, vec_float4 *q, vec_float4 *r, vec_float4 *s)
 {
 	const vec_uchar16 high = { 0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23 };
 	const vec_uchar16 low = { 8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31 };
@@ -64,7 +80,7 @@ static inline void turn_over(vec_float4 *p, vec_float4 *q, vec_float4 *r, vec_fl
 }
 
 /* x and y of four particles that are stored as pairs. */
-static inline void split_pairs(vec_float4 p, vec_float4 q, vec_float4 *px, vec_float4 *py)
+static inline __attribute__((always_inline)) void split_pairs(vec_float4 p, vec_float4 q, vec_float4 *px, vec_float4 *py)
 {
 	const vec_uchar16 even = { 0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27 };
 	const vec_uchar16 odd = { 4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31 };
@@ -151,7 +167,7 @@ static void predict_bodies(void)
 					u *= scale;
 					v *= scale;
 				}
-				next = (vec_float4){ x + L.h * u, y + L.h * v, x, y };
+				next = add_nearest(next, (vec_float4){ L.h * u, L.h * v, 0, 0 });
 			}
 			state[i] = next;
 		}
@@ -161,7 +177,7 @@ static void predict_bodies(void)
 }
 
 /* Notes where the sort has put the particles of bodies. One SPU does it alone, for all. */
-static void label(void)
+static FAST void label(void)
 {
 	const uint32_t *const ids = (const uint32_t *)big[0];
 	const uint32_t *const place_of = (const uint32_t *)big[1];
@@ -189,69 +205,113 @@ static void label(void)
 
 #define NEAR_BLOCK      64      /* particles whose candidates are in memory at once */
 
-/* Lists which particles of bodies might touch each other during this substep. */
-static void find_candidates(void)
+/* Lists which particles of bodies might touch each other during this substep. Everybody sorts
+ * all of them into the same grid, but only searches around its own. */
+static FAST void find_candidates(void)
 {
-	enum { SIDE = 64, NONE = 0xffff };
-	const vec_float4 *const state = flat;
-	vec_float4 *const rest = flat + MAX_BODY_PLACES;
-	uint16_t *const heads = (uint16_t *)rest, *const nexts = (uint16_t *)(rest + SIDE * SIDE / 8);
-	uint16_t *const keys = nexts + MAX_BODY_PLACES;
-	uint16_t *const lists = keys + MAX_BODY_PLACES;                         /* NEAR_BLOCK * MAX_CANDIDATES */
+	enum { SIDE = 32, CELLS = SIDE * SIDE, COLUMN = MAX_BODY_PLACES / 4 /* vectors */ };
+	vec_float4 *const px = flat, *const py = px + COLUMN;                   /* by place */
+	vec_float4 *const sx = py + COLUMN, *const sy = sx + COLUMN;            /* sorted by cell */
+	uint32_t *const who = (uint32_t *)(sy + COLUMN);                        /* sorted: group << 16 | place */
+	uint16_t *const keys = (uint16_t *)(sy + 2 * COLUMN);                   /* by place: the cell */
+	uint16_t *const ends = keys + MAX_BODY_PLACES;                          /* by cell, and one more in front */
+	uint16_t *const lists = ends + CELLS + 8;                               /* NEAR_BLOCK * MAX_CANDIDATES */
 	uint8_t *const group_of = (uint8_t *)(lists + NEAR_BLOCK * MAX_CANDIDATES);
 	uint8_t *const tied = group_of + MAX_BODY_PLACES;                       /* two for each rope */
-	const float range2 = 4 * L.spacing * L.spacing;
-	const vec_float4 per_cell = spu_splats(1 / (2 * L.spacing));
-	uint32_t i, k, at;
+	vec_float4 *const block = more + EXTRA_AT;
+	const vec_float4 range2 = spu_splats(4 * L.spacing * L.spacing), per_cell = spu_splats(1 / (2 * L.spacing));
+	const vec_uint4 wrap = spu_splats((uint32_t)SIDE - 1);
+	uint32_t i, k, at, sum;
 
+	_Static_assert(5 * COLUMN * 16 + 2 * (MAX_BODY_PLACES + CELLS + 8 + NEAR_BLOCK * MAX_CANDIDATES) + MAX_BODY_PLACES + 2 * MAX_GROUPS
+		<= FLAT * 16, "too much for big[]");
 	get_groups();
 	get(knots, L.knots, L.knot_count * sizeof(body_knot_t));
-	get(flat, L.state, L.places * 16);
-	for (i = 0; i < SIDE * SIDE / 8; i++) ((vec_uint4 *)heads)[i] = spu_splats(0xffffffffu);
+	for (i = 0; i < (CELLS + 8) / 8; i++) ((vec_uint4 *)ends)[i] = spu_splats(0u);
 	for (i = 0; i < MAX_BODY_PLACES / 16; i++) ((vec_uint4 *)group_of)[i] = spu_splats(0xffffffffu);
 	for (i = 0; i < 2 * MAX_GROUPS; i++) tied[i] = 0xff;
-	wait_for_dma();
+	for (at = 0; at < L.places; at += 128) {
+		const uint32_t n = L.places - at < 128 ? L.places - at : 128;
+		get(block, L.state + at * 16, n * 16);
+		wait_for_dma();
+		for (i = 0; i < n; i += 4) {
+			vec_float4 p = block[i], q = block[i + 1], r = block[i + 2], s = block[i + 3];
+			vec_uint4 key;
+			turn_over(&p, &q, &r, &s);
+			px[(at + i) / 4] = p;
+			py[(at + i) / 4] = q;
+			key = spu_add(spu_sl(spu_and((vec_uint4)round_down(spu_mul(q, per_cell)), wrap), 5), /* times SIDE */
+				spu_and((vec_uint4)round_down(spu_mul(p, per_cell)), wrap));
+			for (k = 0; k < 4; k++) keys[at + i + k] = ((const uint32_t *)&key)[k];
+		}
+	}
 	for (i = 0; i < L.knot_count; i++) {
 		uint8_t *const t = &tied[knots[i].rope * 2];
 		t[t[0] != 0xff] = knots[i].shape;
 	}
-	for (k = 0; k < L.group_count; k++) {
-		for (i = groups[k].first; i < (uint32_t)groups[k].first + groups[k].count; i++) {
-			const vec_uint4 cell = (vec_uint4)round_down(spu_mul(state[i], per_cell));
-			const uint32_t key = (spu_extract(cell, 1) & (SIDE - 1)) * SIDE + (spu_extract(cell, 0) & (SIDE - 1));
-			group_of[i] = k;
-			keys[i] = key;
-			nexts[i] = heads[key];
-			heads[key] = i;
-		}
-	}
 
-	/* Everybody makes the same table, but only searches for its own particles. */
+	/* A counting sort. Ends[1 + c] is where the next particle of cell c goes, and so where the cell ends. */
+	for (k = 0; k < L.group_count; k++)
+		for (i = groups[k].first; i < (uint32_t)groups[k].first + groups[k].count; i++) {
+			group_of[i] = k;
+			ends[1 + keys[i]]++;
+		}
+	for (i = sum = 0; i < CELLS; i++) {
+		const uint32_t n = ends[1 + i];
+		ends[1 + i] = sum;
+		sum += n;
+	}
+	for (k = 0; k < L.group_count; k++)
+		for (i = groups[k].first; i < (uint32_t)groups[k].first + groups[k].count; i++) {
+			const uint32_t to = ends[1 + keys[i]]++;
+			((float *)sx)[to] = ((const float *)px)[i];
+			((float *)sy)[to] = ((const float *)py)[i];
+			who[to] = k << 16 | i;
+		}
+
 	for (at = L.place_from; at < L.place_to; at += NEAR_BLOCK) {
 		const uint32_t n = L.place_to - at < NEAR_BLOCK ? L.place_to - at : NEAR_BLOCK;
 		wait_for_dma();
 		for (i = at; i < at + n; i++) {
 			uint16_t *const list = lists + (i - at) * MAX_CANDIDATES;
-			const uint32_t g = group_of[i];
+			const uint32_t g = group_of[i], column = keys[i] % SIDE;
+			const vec_float4 x = spu_splats(((const float *)px)[i]), y = spu_splats(((const float *)py)[i]);
+			const vec_uint4 mine = spu_splats(g);
+			vec_uint4 skip;
 			uint32_t found = 0, material;
-			int row, column;
+			int row;
 
 			list[0] = NOWHERE;
 			if (g == 0xff) continue; /* this place is not used */
 			material = groups[g].material;
-			for (row = -1; row <= 1; row++) for (column = -1; column <= 1; column++) {
-				const uint32_t key = ((keys[i] / SIDE + row) & (SIDE - 1)) * SIDE + ((keys[i] + column) & (SIDE - 1));
-				uint32_t j;
-				for (j = heads[key]; j != NONE; j = nexts[j]) {
-					const vec_float4 d = spu_sub(state[i], state[j]), d2 = spu_mul(d, d);
-					const uint32_t other = group_of[j];
-					if (spu_extract(d2, 0) + spu_extract(d2, 1) >= range2 || j == i || found == MAX_CANDIDATES) continue;
-					if (other == g) {
-						const int apart = (int)i - (int)j;
-						if (material == MATERIAL_SOLID || (material == MATERIAL_ROPE && apart >= -2 && apart <= 2)) continue;
-						list[found++] = j | OWN;
-					} else if (tied[g * 2] != other && tied[g * 2 + 1] != other && tied[other * 2] != g && tied[other * 2 + 1] != g) {
-						list[found++] = j;
+			skip = spu_splats(material == MATERIAL_SOLID ? 0xffffffffu : 0u);
+			for (row = -1; row <= 1; row++) {
+				const uint32_t start = ((keys[i] / SIDE + row) & (SIDE - 1)) * SIDE;
+				/* Three cells side by side, unless they are at different ends of the grid */
+				const int split = column == 0 || column == SIDE - 1;
+				int part;
+				for (part = split ? -1 : 0; part <= split; part++) {
+					const uint32_t c = start + ((column + part) & (SIDE - 1));
+					const uint32_t first = ends[split ? c : c - 1], end = ends[split ? c + 1 : c + 2];
+					uint32_t j;
+					for (j = first / 4; j * 4 < end; j++) {
+						const vec_float4 dx = spu_sub(x, sx[j]), dy = spu_sub(y, sy[j]);
+						const vec_uint4 others = spu_rlmask(((const vec_uint4 *)who)[j], -16);
+						vec_uint4 close = spu_cmpgt(range2, spu_madd(dx, dx, spu_mul(dy, dy)));
+						uint32_t bits;
+						close = spu_andc(close, spu_and(skip, spu_cmpeq(others, mine)));
+						bits = spu_extract(spu_gather(close), 0);
+						for (k = j * 4; bits; k++, bits = bits << 1 & 15) {
+							const uint32_t other = who[k] >> 16, place = who[k] & 0xffff;
+							if (!(bits & 8) || k < first || k >= end || found == MAX_CANDIDATES) continue;
+							if (other == g) {
+								const int apart = (int)i - (int)place;
+								if (apart == 0 || (material == MATERIAL_ROPE && apart >= -2 && apart <= 2)) continue;
+								list[found++] = place | OWN;
+							} else if (tied[g * 2] != other && tied[g * 2 + 1] != other && tied[other * 2] != g && tied[other * 2 + 1] != g) {
+								list[found++] = place;
+							}
+						}
 					}
 				}
 			}
@@ -269,7 +329,7 @@ static inline float distance2(vec_float4 d)
 }
 
 /* Counts how many particles each one touches. */
-static void count_touching(void)
+static FAST void count_touching(void)
 {
 	const vec_float4 *const state = flat;
 	const uint16_t *const lists = (const uint16_t *)(flat + MAX_BODY_PLACES);
@@ -463,8 +523,8 @@ static void middle_of(const vec_float4 *px, const vec_float4 *py, uint32_t n, fl
 		sum_x = spu_add(sum_x, keep(spu_sub(px[i], bx), real));
 		sum_y = spu_add(sum_y, keep(spu_sub(py[i], by), real));
 	}
-	*mx = base_x + add_up(sum_x) / n;
-	*my = base_y + add_up(sum_y) / n;
+	*mx = add_nearest1(base_x, add_up(sum_x) / n);
+	*my = add_nearest1(base_y, add_up(sum_y) / n);
 }
 
 /* The rotation, and for soft bodies the stretch, that best fit where the particles are now. */
@@ -511,8 +571,8 @@ static void move_pose(pose_t *pose, float dx, float dy, float angle)
 	const float sin = pose->sin * c + pose->cos * s, cos = pose->cos * c - pose->sin * s;
 	const float size = root(sin * sin + cos * cos);
 
-	pose->x += dx;
-	pose->y += dy;
+	pose->x = add_nearest1(pose->x, dx);
+	pose->y = add_nearest1(pose->y, dy);
 	pose->sin = sin / size;
 	pose->cos = cos / size;
 }
@@ -613,12 +673,12 @@ static void hold_solid(const body_group_t *g, uint32_t index)
 	sin = spu_splats(pose.sin);
 	cos = spu_splats(pose.cos);
 	for (i = 0; i < vectors; i++) {
-		gx[i] = spu_add(spu_splats(pose.x), spu_nmsub(sin, rest_y[i], spu_mul(cos, rest_x[i])));
-		gy[i] = spu_add(spu_splats(pose.y), spu_madd(sin, rest_x[i], spu_mul(cos, rest_y[i])));
+		gx[i] = add_nearest(spu_splats(pose.x), spu_nmsub(sin, rest_y[i], spu_mul(cos, rest_x[i])));
+		gy[i] = add_nearest(spu_splats(pose.y), spu_madd(sin, rest_x[i], spu_mul(cos, rest_y[i])));
 	}
 }
 
-static void hold_soft(const body_group_t *g, uint32_t index)
+static FAST void hold_soft(const body_group_t *g, uint32_t index)
 {
 	const vec_float4 zero = spu_splats(0.0f);
 	const uint32_t vectors = (g->count + 3u) / 4;
@@ -700,16 +760,17 @@ static void hold_soft(const body_group_t *g, uint32_t index)
 					sums[k] = spu_add(sums[k], spu_sub(strain[link[m]], mine));
 			}
 			turn_over(&sums[0], &sums[1], &sums[2], &sums[3]);
-			gx[i] = spu_madd(sums[0], tenth, gx[i]);
-			gy[i] = spu_madd(sums[1], tenth, gy[i]);
+			gx[i] = add_nearest(gx[i], spu_mul(sums[0], tenth));
+			gy[i] = add_nearest(gy[i], spu_mul(sums[1], tenth));
 		}
 	}
 	for (i = 0; i < vectors; i++) {
 		const vec_float4 part = spu_splats(g->part);
-		const vec_float4 goal_x = spu_madd(spu_splats(a), rest_x[i], spu_madd(spu_splats(b), rest_y[i], spu_splats(pose.x)));
-		const vec_float4 goal_y = spu_madd(spu_splats(c), rest_x[i], spu_madd(spu_splats(d), rest_y[i], spu_splats(pose.y)));
-		gx[i] = spu_madd(part, spu_sub(goal_x, gx[i]), gx[i]);
-		gy[i] = spu_madd(part, spu_sub(goal_y, gy[i]), gy[i]);
+		/* Relative to the middle, which loses nothing */
+		const vec_float4 goal_x = spu_madd(spu_splats(a), rest_x[i], spu_mul(spu_splats(b), rest_y[i]));
+		const vec_float4 goal_y = spu_madd(spu_splats(c), rest_x[i], spu_mul(spu_splats(d), rest_y[i]));
+		gx[i] = add_nearest(gx[i], spu_mul(part, spu_sub(goal_x, spu_sub(gx[i], spu_splats(pose.x)))));
+		gy[i] = add_nearest(gy[i], spu_mul(part, spu_sub(goal_y, spu_sub(gy[i], spu_splats(pose.y)))));
 		keep_out(&gx[i], &gy[i], old_x[i], old_y[i], g->root_friction);
 	}
 }
@@ -840,8 +901,8 @@ static void hold_rope(const body_group_t *g, uint32_t index)
 			if (both == 0 || r2 < 1e-18f) continue;
 			r = root(r2);
 			pull = spu_mul(d, spu_splats((r - link) / (r * both)));
-			q[at] = spu_madd(weights[at], pull, q[at]);
-			q[at + 1] = spu_nmsub(weights[at + 1], pull, q[at + 1]);
+			q[at] = add_nearest(q[at], spu_mul(weights[at], pull));
+			q[at + 1] = add_nearest(q[at + 1], spu_nmsub(weights[at + 1], pull, spu_splats(0.0f)));
 		}
 	}
 
@@ -941,8 +1002,8 @@ static void apply_shifts(void)
 				}
 				if (g->material != MATERIAL_SOLID) { /* solids move as a whole, in hold_solid */
 					split_pairs(contact[i * 2], contact[i * 2 + 1], &cx, &cy);
-					new_x = spu_madd(spu_splats(g->inverse_mass), cx, new_x);
-					new_y = spu_madd(spu_splats(g->inverse_mass), cy, new_y);
+					new_x = add_nearest(new_x, spu_mul(spu_splats(g->inverse_mass), cx));
+					new_y = add_nearest(new_y, spu_mul(spu_splats(g->inverse_mass), cy));
 					keep_out(&new_x, &new_y, r, s, g->root_friction);
 				}
 				p = spu_sel(p, new_x, loose_ones);

@@ -78,15 +78,21 @@ static COMPACT void overlay(vec_float4 *to_x, vec_float4 *to_y, uint32_t source,
 	}
 }
 
-/* Whether any body has particles near a cell. */
-static inline int bodies_near(const liquid_cell_t *cell)
+/* What is near a cell. Says liquid in some cases where it is only in the next cell. */
+#define NEAR_BODIES     1
+#define NEAR_LIQUID     2
+static inline uint32_t what_is_near(const liquid_cell_t *cell)
 {
 	const uint32_t *const four = (const uint32_t *)tags;
-	uint32_t r, i, any = 0;
+	uint32_t r, i, any = 0, liquid = 0;
 
-	for (r = 0; r < cell->range_count; r++)
-		for (i = cell->ranges[r].first / 4; i < (uint32_t)(cell->ranges[r].end + 3) / 4; i++) any |= four[i];
-	return any != 0;
+	for (r = 0; r < cell->range_count; r++) {
+		for (i = cell->ranges[r].first / 4; i < (uint32_t)(cell->ranges[r].end + 3) / 4; i++) {
+			any |= four[i];
+			liquid |= (four[i] - 0x01010101) & ~four[i]; /* the top bit of a byte is set if one was 0 */
+		}
+	}
+	return (any ? NEAR_BODIES : 0) | (liquid & 0x80808080 ? NEAR_LIQUID : 0);
 }
 
 /* The volumes, and weights if asked for, of what gather() collected. */
@@ -98,13 +104,14 @@ static COMPACT void gather_shares(const liquid_cell_t *cell, vec_float4 *volume,
 	for (r = 0; r < cell->range_count; r++) {
 		const uint32_t end = (cell->ranges[r].end + 3) / 4;
 		for (i = cell->ranges[r].first / 4; i < end && n < MAX_NEARBY; i++, n++) {
-			volume[n] = one;
-			if (weight) weight[n] = one;
-			if (((const uint32_t *)tags)[i] == 0) continue;
+			const uint32_t four = ((const uint32_t *)tags)[i], first = four & 0xff;
+			/* Mostly all of the same body */
+			volume[n] = first && mark ? spu_splats(-shares[first].volume) : spu_splats(shares[first].volume);
+			if (weight) weight[n] = spu_splats(shares[first].weight);
+			if (four == first * 0x01010101) continue;
 			for (k = 0; k < 4; k++) {
 				const uint32_t tag = tags[i * 4 + k];
-				if (tag == 0) continue;
-				((float *)&volume[n])[k] = mark ? -shares[tag].volume : shares[tag].volume;
+				((float *)&volume[n])[k] = tag && mark ? -shares[tag].volume : shares[tag].volume;
 				if (weight) ((float *)&weight[n])[k] = shares[tag].weight;
 			}
 		}
@@ -454,29 +461,46 @@ static COMPACT float pressure_among(uint32_t i, uint32_t n)
 {
 	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f), tiny = spu_splats(1e-12f);
 	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
-	vec_float4 density = zero, sum_x = zero, sum_y = zero, squares = zero;
+	const vec_float4 range2 = near_range2, per_range = one_per_range, per_range2 = one_per_range2, slope = cone_slope;
+	vec_float4 density0 = zero, density1 = zero, density2 = zero, density3 = zero;
+	vec_float4 sum_x0 = zero, sum_x1 = zero, sum_x2 = zero, sum_x3 = zero;
+	vec_float4 sum_y0 = zero, sum_y1 = zero, sum_y2 = zero, sum_y3 = zero;
+	vec_float4 squares0 = zero, squares1 = zero, squares2 = zero, squares3 = zero;
 	float excess, sx, sy;
 	uint32_t j;
 
-	for (j = 0; j < n; j++) {
-		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
-		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
-		const vec_uint4 close = spu_cmpgt(near_range2, r2);
-		const vec_float4 hill = spu_and(spu_nmsub(r2, one_per_range2, one), (vec_float4)close);
-		const vec_float4 safe = at_least(r2, tiny), inverse = inverse_root(safe);
-		const vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), one_per_range, one);
-		const vec_float4 slope = spu_and(spu_mul(spu_mul(cone_slope, inverse), spu_mul(cone, cone)), (vec_float4)close);
-		const vec_float4 g = spu_mul(slope, near_a[j]);
-		density = spu_madd(spu_mul(spu_mul(hill, hill), hill), near_a[j], density);
-		sum_x = spu_madd(g, dx, sum_x);
-		sum_y = spu_madd(g, dy, sum_y);
-		squares = spu_madd(spu_mul(spu_mul(g, g), near_b[j]), r2, squares);
+#define PRESS_AMONG(k) do { \
+		vec_float4 dx = spu_sub(px, near_x[j + k]); \
+		vec_float4 dy = spu_sub(py, near_y[j + k]); \
+		vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy)); \
+		vec_uint4 close = spu_cmpgt(range2, r2); \
+		vec_float4 hill = spu_and(spu_nmsub(r2, per_range2, one), (vec_float4)close); \
+		vec_float4 safe = at_least(r2, tiny); \
+		vec_float4 inverse = inverse_root(safe); \
+		vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), per_range, one); \
+		vec_float4 g = spu_and(spu_mul(spu_mul(slope, inverse), spu_mul(cone, cone)), (vec_float4)close); \
+		g = spu_mul(g, near_a[j + k]); \
+		density##k = spu_madd(spu_mul(spu_mul(hill, hill), hill), near_a[j + k], density##k); \
+		sum_x##k = spu_madd(g, dx, sum_x##k); \
+		sum_y##k = spu_madd(g, dy, sum_y##k); \
+		squares##k = spu_madd(spu_mul(spu_mul(g, g), near_b[j + k]), r2, squares##k); \
+	} while (0)
+	for (j = 0; j < n; j += 4) {
+		PRESS_AMONG(0); PRESS_AMONG(1); PRESS_AMONG(2); PRESS_AMONG(3);
 	}
-	excess = L.density_scale * add_up(density) - 1;
+	excess = L.density_scale * add_up(SUM4(density)) - 1;
 	if (excess <= 0) return 0;
-	sx = add_up(sum_x);
-	sy = add_up(sum_y);
-	return excess / (add_up(squares) + sx * sx + sy * sy + L.softness);
+	sx = add_up(SUM4(sum_x));
+	sy = add_up(SUM4(sum_y));
+	return excess / (add_up(SUM4(squares)) + sx * sx + sy * sy + L.softness);
+}
+
+/* v + d, rounded to the nearest number. An SPU always rounds towards zero, which in thousands of
+ * small steps would drag bodies towards the origin. */
+static inline float add_nearest(float v, float d)
+{
+	const float sum = v + d, lost = (v - sum) + d;
+	return sum + (lost + lost);
 }
 
 static COMPACT void shift_among(uint32_t i, uint32_t n, float *to_x, float *to_y)
@@ -484,26 +508,32 @@ static COMPACT void shift_among(uint32_t i, uint32_t n, float *to_x, float *to_y
 	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f), tiny = spu_splats(1e-12f);
 	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
 	const vec_float4 pressure = spu_splats(((const float *)a)[i]);
-	const uint32_t tag = tags[i];
-	const vec_float4 volume = spu_splats(tag ? shares[tag].volume : 1.0f);
-	const float weight = tag ? shares[tag].weight : 1.0f, most = 0.2f * L.spacing;
-	vec_float4 sum_x = zero, sum_y = zero;
+	const vec_float4 volume = spu_splats(shares[tags[i]].volume);
+	const vec_float4 range2 = near_range2, per_range = one_per_range, slope = cone_slope;
+	const float weight = shares[tags[i]].weight, most = 0.2f * L.spacing;
+	vec_float4 sum_x0 = zero, sum_x1 = zero, sum_x2 = zero, sum_x3 = zero;
+	vec_float4 sum_y0 = zero, sum_y1 = zero, sum_y2 = zero, sum_y3 = zero;
 	uint32_t j;
 
 	/* Bodies have no pressure of their own, so they do not push each other here. */
-	for (j = 0; j < n; j++) {
-		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
-		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
-		const vec_float4 safe = at_least(r2, tiny), inverse = inverse_root(safe);
-		const vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), one_per_range, one);
-		const vec_float4 g = spu_mul(spu_mul(cone_slope, inverse), spu_mul(cone, cone));
-		const vec_float4 both = spu_madd(pressure, near_b[j], spu_mul(near_a[j], volume));
-		const vec_float4 push = spu_and(spu_mul(g, both), (vec_float4)spu_cmpgt(near_range2, r2));
-		sum_x = spu_madd(push, dx, sum_x);
-		sum_y = spu_madd(push, dy, sum_y);
+#define SHIFT_AMONG(k) do { \
+		vec_float4 dx = spu_sub(px, near_x[j + k]); \
+		vec_float4 dy = spu_sub(py, near_y[j + k]); \
+		vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy)); \
+		vec_float4 safe = at_least(r2, tiny); \
+		vec_float4 inverse = inverse_root(safe); \
+		vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), per_range, one); \
+		vec_float4 g = spu_mul(spu_mul(slope, inverse), spu_mul(cone, cone)); \
+		vec_float4 both = spu_madd(pressure, near_b[j + k], spu_mul(near_a[j + k], volume)); \
+		vec_float4 push = spu_and(spu_mul(g, both), (vec_float4)spu_cmpgt(range2, r2)); \
+		sum_x##k = spu_madd(push, dx, sum_x##k); \
+		sum_y##k = spu_madd(push, dy, sum_y##k); \
+	} while (0)
+	for (j = 0; j < n; j += 4) {
+		SHIFT_AMONG(0); SHIFT_AMONG(1); SHIFT_AMONG(2); SHIFT_AMONG(3);
 	}
-	*to_x = ((const float *)x)[i] + within(weight * add_up(sum_x), most);
-	*to_y = ((const float *)y)[i] + within(weight * add_up(sum_y), most);
+	*to_x = add_nearest(((const float *)x)[i], within(weight * add_up(SUM4(sum_x)), most));
+	*to_y = add_nearest(((const float *)y)[i], within(weight * add_up(SUM4(sum_y)), most));
 }
 
 /* The volumes of bodies are negative here, as their particles do not slow each other down. */
@@ -512,23 +542,31 @@ static COMPACT void smooth_among(uint32_t i, uint32_t n, float *to_x, float *to_
 	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f);
 	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
 	const vec_float4 vx = spu_splats(((const float *)a)[i]), vy = spu_splats(((const float *)b)[i]);
+	const vec_float4 range2 = near_range2, per_range2 = one_per_range2;
 	const uint32_t tag = tags[i];
-	const float drag = tag ? shares[tag].volume * shares[tag].weight : 1.0f;
+	const float drag = shares[tag].volume * shares[tag].weight;
 	const float scale = L.viscosity * L.density_scale * (drag < 1 ? drag : 1.0f);
-	vec_float4 sum_x = zero, sum_y = zero;
+	const vec_uint4 body = spu_splats(tag ? 0xffffffffu : 0u);
+	vec_float4 sum_x0 = zero, sum_x1 = zero, sum_x2 = zero, sum_x3 = zero;
+	vec_float4 sum_y0 = zero, sum_y1 = zero, sum_y2 = zero, sum_y3 = zero;
 	uint32_t j;
 
-	for (j = 0; j < n; j++) {
-		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
-		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
-		const vec_float4 hill = spu_and(spu_nmsub(r2, one_per_range2, one), (vec_float4)spu_cmpgt(near_range2, r2));
-		const vec_float4 volume = tag ? at_least(near_volume[j], zero) : size_of(near_volume[j]);
-		const vec_float4 weight = spu_mul(spu_mul(spu_mul(hill, hill), hill), volume);
-		sum_x = spu_madd(weight, spu_sub(near_a[j], vx), sum_x);
-		sum_y = spu_madd(weight, spu_sub(near_b[j], vy), sum_y);
+#define SMOOTH_AMONG(k) do { \
+		vec_float4 dx = spu_sub(px, near_x[j + k]); \
+		vec_float4 dy = spu_sub(py, near_y[j + k]); \
+		vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy)); \
+		vec_float4 hill = spu_and(spu_nmsub(r2, per_range2, one), (vec_float4)spu_cmpgt(range2, r2)); \
+		vec_float4 taken = near_volume[j + k]; \
+		vec_float4 volume = spu_sel(size_of(taken), at_least(taken, zero), body); \
+		vec_float4 weight = spu_mul(spu_mul(spu_mul(hill, hill), hill), volume); \
+		sum_x##k = spu_madd(weight, spu_sub(near_a[j + k], vx), sum_x##k); \
+		sum_y##k = spu_madd(weight, spu_sub(near_b[j + k], vy), sum_y##k); \
+	} while (0)
+	for (j = 0; j < n; j += 4) {
+		SMOOTH_AMONG(0); SMOOTH_AMONG(1); SMOOTH_AMONG(2); SMOOTH_AMONG(3);
 	}
-	*to_x = ((const float *)a)[i] + scale * add_up(sum_x);
-	*to_y = ((const float *)b)[i] + scale * add_up(sum_y);
+	*to_x = ((const float *)a)[i] + scale * add_up(SUM4(sum_x));
+	*to_y = ((const float *)b)[i] + scale * add_up(SUM4(sum_y));
 }
 
 /* Out of the obstacles, except for bodies: those see to it themselves. */
@@ -571,11 +609,21 @@ static inline __attribute__((always_inline)) void for_slice(uint32_t command, in
 			const liquid_cell_t *const cell = cell_at(c);
 			const uint32_t first = cell->first > at ? cell->first : at;
 			const uint32_t end = cell->end < block_end ? cell->end : block_end;
-			uint32_t i, n;
+			uint32_t i, n, near;
 
 			if (first >= block_end) break;
+			near = L.places ? what_is_near(cell) : NEAR_LIQUID;
+			if (!(near & NEAR_LIQUID)) { /* only bodies: nothing here presses on them or slows them */
+				for (i = first; i < end; i++) {
+					ox[i - at] = command == COMMAND_LIQUID_PRESSURE ? 0 : ((const float *)(command == COMMAND_LIQUID_SHIFT ? x : a))[i];
+					if (command != COMMAND_LIQUID_PRESSURE) oy[i - at] = ((const float *)(command == COMMAND_LIQUID_SHIFT ? y : b))[i];
+				}
+				if (cell->end > block_end) break;
+				c++;
+				continue;
+			}
 			n = gather(cell, extra);
-			if (L.places && bodies_near(cell)) {
+			if (near & NEAR_BODIES) {
 				if (command == COMMAND_LIQUID_PRESSURE) gather_shares(cell, near_a, near_b, 0);
 				else if (command == COMMAND_LIQUID_SHIFT) gather_shares(cell, near_b, 0, 0);
 				else gather_shares(cell, near_volume, 0, 1);

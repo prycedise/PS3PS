@@ -20,22 +20,22 @@ _Static_assert(EXTRA_VECTORS >= MAX_NEARBY, "too much for more[]");
 
 #define L job.liquid
 
-static inline vec_float4 at_least(vec_float4 v, vec_float4 least)
+static inline __attribute__((always_inline)) vec_float4 at_least(vec_float4 v, vec_float4 least)
 {
 	return spu_sel(v, least, spu_cmpgt(least, v));
 }
 
-static inline vec_float4 at_most(vec_float4 v, vec_float4 most)
+static inline __attribute__((always_inline)) vec_float4 at_most(vec_float4 v, vec_float4 most)
 {
 	return spu_sel(v, most, spu_cmpgt(v, most));
 }
 
-static inline vec_float4 size_of(vec_float4 v)
+static inline __attribute__((always_inline)) vec_float4 size_of(vec_float4 v)
 {
 	return spu_andc(v, (vec_float4)spu_splats(0x80000000u));
 }
 
-static inline vec_int4 round_down(vec_float4 v)
+static inline __attribute__((always_inline)) vec_int4 round_down(vec_float4 v)
 {
 	const vec_int4 i = spu_convts(v, 0);
 	return spu_add(i, (vec_int4)spu_cmpgt(spu_convtf(i, 0), v)); /* the mask is -1 */

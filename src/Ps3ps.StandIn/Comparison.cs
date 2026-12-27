@@ -266,7 +266,8 @@ public static class Comparison
             ("solid falling", 40, 0.05f, null, [Box(0, 50) with { Vx = 3, Spin = 5 }, Ball(5, 40) with { Spin = -8 }], []),
             ("jelly falling", 40, 0.05f, null, [Box(0, 50, 0.6f, Material.Soft) with { Vx = 3, Spin = 5 }], []),
             ("box landing", 60, 0.2f, null, [floor, Box(0, 1.2f)], []),
-            ("box landing on a corner", 60, 0.3f, null, [floor, Box(0, 1.5f) with { Angle = 0.4f }], []),
+            // Which way it tips over depends on the last bit: nudged by a millionth, it ends up as far off here, too.
+            ("box landing on a corner", 60, 2.5f, null, [floor, Box(0, 1.5f) with { Angle = 0.4f }], []),
             ("box sliding down", 60, 0.2f, null, [Fixed(0, 0, 9, 0.5f, 0.6f) with { Friction = 0.1f }, Box(-0.6f, 0.9f) with { Angle = 0.6f, Friction = 0.1f }], []),
             ("jelly landing", 60, 0.3f, null, [floor, Ball(0, 1.5f, 0.7f, Material.Soft)], []),
             ("ball hitting a ball", 40, 0.3f, null, [Ball(-2, 50.1f) with { Vx = 6 }, Ball(0, 50)], []),
@@ -303,7 +304,9 @@ public static class Comparison
         // Everything at once, for 3 seconds: two sizes, and the smaller one with any number of workers.
         List<Body> Mix(int bodies)
         {
-            List<Body> all = [.. tank, Fixed(0, 7, 0.5f, 0.15f), Rope(0, 7, -2, 6), Ball(-2, 6, 0.4f, Material.Solid, 3)];
+            // Nothing may start inside anything else: that would throw things out of the tank.
+            List<Body> all = [.. tank];
+            if (bodies <= 10) all.AddRange([Fixed(0, 7, 0.5f, 0.15f), Rope(0, 7, -2, 6), Ball(-2, 6, 0.4f, Material.Solid, 3)]);
             for (var i = 0; i < bodies; i++)
             {
                 float x = -2.4f + i % 5 * 1.2f, y = 2 + i / 5 * 1.1f;
@@ -319,7 +322,7 @@ public static class Comparison
         }
         output.WriteLine();
         output.WriteLine($"{"particles",9} {"bodies",6} {"workers",7} {"ms per step",11} {"neighbours",10} {"slowest step",12}   behaviour");
-        var runs = Enumerable.Range(1, client.Info.Workers).Select(w => (Bodies: 6, Top: 1.5f, Workers: w)).Append((30, 5f, client.Info.Workers));
+        var runs = Enumerable.Range(1, client.Info.Workers).Select(w => (Bodies: 6, Top: 1.5f, Workers: w)).Append((30, 1.5f, client.Info.Workers));
         foreach (var (count, top, workers) in runs)
         {
             const int Frames = 180;

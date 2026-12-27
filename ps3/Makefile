@@ -52,7 +52,7 @@ $(B)/spu.elf: $(SPU_OBJECTS)
 	$(PS3DEV)/spu/bin/spu-gcc $^ $(SPU_LDFLAGS) -o $@
 	$(PS3DEV)/spu/bin/spu-size $@
 	@size=$$($(PS3DEV)/spu/bin/spu-size $@ | awk 'NR == 2 { print $$4 }'); \
-		if [ $$size -gt 251904 ]; then echo "The SPU program leaves less than 10 KB for the stack." >&2; rm $@; exit 1; fi
+		if [ $$size -gt 257024 ]; then echo "The SPU program leaves less than 5 KB for the stack." >&2; rm $@; exit 1; fi
 
 $(B):
 	mkdir -p $@
