@@ -7,7 +7,8 @@ result live. The PC does the drawing; up to six SPUs do the physics.
 - **Rigid bodies**: boxes and circles with friction, bounce and stacking. Grab them with the mouse.
 - **Liquid**: position based fluid that flows around obstacles. Stir it with the mouse.
 - **Soft bodies**: jellies, ropes and solid things that float, sink and splash in the liquid.
-- **Cluster**: gravity shared between the PC and one or more other machines, such as a PS3.
+- **Cluster**: any of these shared between the PC and one or more other machines, such as a PS3.
+- **No limits**: tick it to see how far you can push things.
 
 No PS3? The designer has its own solver, so everything also runs on the PC alone.
 
@@ -39,6 +40,16 @@ To see it all at once, open `scenes/Jelly splash.ps3ps`.
 
 This runs on the PC and on the PS3. A PS3 needs the package from release 1.2.0 or newer.
 
+## No limits
+
+A scene normally holds at most 32768 particles or 4096 bodies. Tick **No limits**, to the right of the
+tabs, and it takes as many as fit in the PC's memory. Nothing keeps it fast: gravity takes four times as
+long for twice the particles, while liquid and rigid bodies take roughly twice as long.
+
+A PS3 on its own still has the limits of its memory: 131072 particles with gravity, 8192 with liquid, or
+2000 rigid bodies. In a cluster, it only needs room for its own part of a liquid or a heap, so the
+whole can be larger.
+
 ## Launch things
 
 In the Rigid bodies tab, or with things that move in the Liquid and soft tab, choose Launch (or press L)
@@ -63,13 +74,13 @@ Measured on a real console with six SPUs. A steady 60 frames per second leaves 1
 Jelly splash runs at a steady 60 frames per second, though a few steps during the crash take up to 21 ms.
 The crowd takes too long for that: its 20.5 ms allow just under 50.
 
-On its own the PS3 takes up to 8192 particles or 2000 bodies. Things that move among liquid are made of
+On its own the PS3 takes up to 8192 particles of liquid, 2000 bodies, or 131072 particles with gravity,
+though that many take seconds per step. Things that move among liquid are made of
 particles too: at most 2048 each, and about 4000 for all of them together.
 
 ### Cluster
 
-In a cluster, the PS3 can work on gravity between up to 32768 particles. These are times per step
-with a Core i5-11400F using six threads, alone and together with one PS3 over gigabit Ethernet:
+These are times per step for gravity, with a Core i5-11400F using six threads, alone and together with one PS3 over gigabit Ethernet:
 
 | Particles | PC alone | PC and PS3 | Steps per second |
 |---|---|---|---|
@@ -107,20 +118,23 @@ The connection has no password or encryption, so only use it on a network you tr
    [Releases](https://github.com/prycedise/PS3PS/releases) will do. All of them need custom firmware
    and must be on the same network as the PC.
 2. Start it on each one and note the address it shows.
-3. In the designer, open the Gravity tab, choose Cluster as the solver, and enter all the addresses,
+3. In the designer, choose Cluster as the solver, and enter all the addresses,
    separated by commas: `192.168.0.10, 192.168.0.11`
 4. Press Run. The status line lists the PC and every PS3.
 
 Faster machines get more of the work, and any that slow things down are left out.
 
 - All machines must be running when you press Run. If one drops out later, the rest carry on.
-- Only gravity can be shared. Rigid bodies and liquid run on one machine.
-- It pays off in big scenes, from about 16000 particles, and with network cables rather than Wi-Fi.
-- More machines make it faster, not bigger: the limit stays at 32768 particles.
+- With gravity, every machine works on some of the particles. Rigid bodies and liquid are cut into
+  upright strips instead, one for each machine, so wide scenes share better than tall ones.
+- Sharing rigid bodies and liquid needs a PS3 package newer than release 1.2.0.
+- It pays off in big scenes, with gravity from about 16000 particles, and with network cables rather
+  than Wi-Fi.
 - A router can give a PS3 a new address after a restart. Reserve one for each console if you can.
 
 Another PC can join too: run `Ps3ps.StandIn.exe --lan` from the solver download on it, let it through
-the firewall if Windows asks, and add its address to the list.
+the firewall if Windows asks, and add its address to the list. With `--no-limits` it also takes
+scenes that are larger than usual.
 
 So far this has been tested with one real PS3, and with several solvers on one PC, but not yet with
 several real PS3s.
