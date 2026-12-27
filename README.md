@@ -6,8 +6,7 @@ result live. The PC does the drawing; up to six SPUs do the physics.
 - **Gravity**: every particle pulls on every other one.
 - **Rigid bodies**: boxes and circles with friction, bounce and stacking. Grab them with the mouse.
 - **Liquid**: position based fluid that flows around obstacles. Stir it with the mouse.
-- **Soft bodies**: jellies, ropes and solid things that float, sink and splash in the liquid. On the PC
-  only so far.
+- **Soft bodies**: jellies, ropes and solid things that float, sink and splash in the liquid.
 - **Cluster**: gravity shared between the PC and one or more other machines, such as a PS3.
 
 No PS3? The designer has its own solver, so everything also runs on the PC alone.
@@ -38,8 +37,8 @@ it, so a rope from a fixed block to a ball makes a wrecking ball.
 
 To see it all at once, open `scenes/Jelly splash.ps3ps`.
 
-This runs on the PC. The PS3 app cannot do it yet, and the designer says so if you try; plain liquid
-still runs on both. It is newer than release 1.1.0, so for now you have to build it from source.
+This runs on the PC and on the PS3. It is newer than release 1.1.0, so for now you have to build both the
+designer and the PS3 package from source.
 
 ## Launch things
 
@@ -55,12 +54,18 @@ Measured on a real console with six SPUs. A steady 60 frames per second leaves 1
 
 | Scene | Time per step |
 |---|---|
-| Gravity, 8192 particles | 14.4 ms |
-| Liquid, 8192 particles | 14.0 ms |
-| Pyramid of 1830 boxes | 4.0 ms |
-| Heap of 2000 boxes and circles | 4.6 ms |
+| Gravity, 8192 particles | 14.0 ms |
+| Liquid, 8192 particles | 14.1 ms |
+| Pyramid of 1830 boxes | 4.7 ms |
+| Heap of 2000 boxes and circles | 4.5 ms |
+| Jelly splash: 1740 liquid particles, 10 moving things made of 1080 more | 15.0 ms |
+| A crowd of 30 solids and jellies in liquid, 3121 particles in all | 20.5 ms |
 
-On its own the PS3 takes up to 8192 particles or 2000 bodies.
+Jelly splash runs at a steady 60 frames per second, though a few steps during the crash take up to 21 ms.
+The crowd takes too long for that: its 20.5 ms allow just under 50.
+
+On its own the PS3 takes up to 8192 particles or 2000 bodies. Things that move among liquid are made of
+particles too: at most 2048 each, and about 4000 for all of them together.
 
 ### Cluster
 

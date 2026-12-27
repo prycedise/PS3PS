@@ -224,9 +224,10 @@ contacts are solved. The stand-in is the reference.
   for the first frames. They differ a little where liquid starts out squashed, such as
   inside a body: the stand-in lists neighbours once per substep, while the PS3 looks again at
   every correction.
-- **Groups in a liquid** (`LiquidSolver.Bodies.cs`), on the stand-in only so far: solid and soft
-  bodies and ropes. In each correction the liquid also presses on the particles of groups, by their
+- **Groups in a liquid** (`LiquidSolver.Bodies.cs`; on the PS3 `ps3/source/bodies.c` and
+  `ps3/spu/bodies.c`): solid and soft bodies and ropes. In each correction the liquid also presses on the particles of groups, by their
   volume and mass; particles of different groups push each other apart, with friction; and then every
   group goes back to its shape: a solid exactly, a soft body part of the way, a rope to the length of
   its links. A particle of a rope that starts inside a fixed body stays there, and an end that
-  starts within one spacing of a particle of another group is tied to that body, at the point where it starts.
+  starts within one spacing of a particle of another group is tied to that body, at the point where it
+  starts. A few bodies match the stand-in closely for the first second; crowds only behave alike, and so does a box that lands on its corner, which can tip over either way.
