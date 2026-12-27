@@ -39,6 +39,7 @@ static inline uint32_t slice_start(uint32_t padded, uint32_t i, uint32_t n)
 
 void gravity_command(uint32_t command);
 void liquid_command(uint32_t command);
+void bodies_command(uint32_t command);
 void rigid_command(uint32_t command);
 
 static inline float add_up(vec_float4 v)

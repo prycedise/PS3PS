@@ -18,6 +18,7 @@
 #include <sys/thread.h>
 
 #include "app.h"
+#include "bodies.h"
 #include "gravity.h"
 #include "liquid.h"
 #include "rigid.h"
@@ -31,7 +32,7 @@
 
 enum { HELLO = 1, WELCOME, LOAD, RUN, PAUSE, FRAME, ERROR, LOAD_WORLD, POINTER,
 	NODE_LOAD, ACCELERATE, ACCELERATIONS };
-enum { CLUSTER_NODE = 0, RIGID = 1, LIQUID = 2 }; /* bits of welcome_t.kinds; the latter two of world_t.kind */
+enum { CLUSTER_NODE = 0, RIGID = 1, LIQUID = 2, GROUPS = 3 }; /* bits of welcome_t.kinds; RIGID and LIQUID also world_t.kind */
 
 typedef struct {
 	u32 magic;
@@ -57,7 +58,8 @@ typedef struct {
 	float gravity, dt;
 	u32 steps_per_frame, target_fps, workers, substeps;
 	float spacing, viscosity;
-	u32 reserved[5];
+	u32 group_count;
+	u32 reserved[4];
 } world_t;
 
 typedef rigid_body body_t;
@@ -92,6 +94,7 @@ _Static_assert(sizeof(header_t) == 16 && sizeof(welcome_t) == 48, "layout");
 _Static_assert(RIGID_MAX_BODIES * 4 <= MAX_PARTICLES * 2, "out.positions is too small");
 _Static_assert(sizeof(scene_t) == 32 && sizeof(frame_t) == 64, "layout");
 _Static_assert(sizeof(world_t) == 64 && sizeof(body_t) == 48 && sizeof(pointer_t) == 16, "layout");
+_Static_assert(sizeof(liquid_group) == 32, "layout");
 
 static u8 payload[MAX_PAYLOAD] __attribute__((aligned(128)));
 static struct {
@@ -217,6 +220,48 @@ static const char *scene_problem(const scene_t *s, const float *values)
 	return NULL;
 }
 
+/* Moving bodies among the liquid. They must cover the last particles, in order. */
+static const char *groups_problem(const world_t *w, const liquid_group *groups)
+{
+	static char text[160];
+	u32 i, next, ropes = 0;
+
+	if (w->group_count == 0) return NULL;
+	if (w->kind != LIQUID) return "A rigid body world cannot have particles.";
+	if (w->group_count > MAX_GROUPS) {
+		snprintf(text, sizeof(text), "There are %u moving bodies; this solver accepts at most %u among liquid.", w->group_count, MAX_GROUPS);
+		return text;
+	}
+	next = groups[0].first;
+	for (i = 0; i < w->group_count; i++) {
+		const liquid_group *g = &groups[i];
+		if (g->first != next || next > w->particle_count || g->count < 1 || g->count > w->particle_count - next ||
+		    g->edge < 1 || g->edge > g->count)
+			return "The groups do not match the particles.";
+		next += g->count;
+		if (g->material > MATERIAL_ROPE || !(g->mass >= 1e-6f && g->mass <= 1e6f) || !(g->volume >= 0 && g->volume <= 100) ||
+		    !(g->stiffness >= 0 && g->stiffness <= 1) || !(g->friction >= 0 && g->friction <= 100))
+			return "A group has an impossible value.";
+		if (g->count > MAX_GROUP) {
+			snprintf(text, sizeof(text), "A moving body is made of %u particles; this solver accepts at most %u. "
+				"Make it smaller, or the particle spacing larger.", g->count, MAX_GROUP);
+			return text;
+		}
+		ropes += g->material == MATERIAL_ROPE;
+	}
+	if (next != w->particle_count) return "The groups do not match the particles.";
+	if (ropes > MAX_ROPES) {
+		snprintf(text, sizeof(text), "There are %u ropes; this solver accepts at most %u.", ropes, MAX_ROPES);
+		return text;
+	}
+	if (bodies_places(w->group_count, groups) > MAX_BODY_PLACES) {
+		snprintf(text, sizeof(text), "The moving bodies are made of too many particles; this solver accepts about %u. "
+			"Make them smaller, or the particle spacing larger.", MAX_BODY_PLACES);
+		return text;
+	}
+	return NULL;
+}
+
 static const char *world_problem(const world_t *w, const body_t *bodies, const float *particles)
 {
 	static char text[100];
@@ -224,7 +269,7 @@ static const char *world_problem(const world_t *w, const body_t *bodies, const f
 	u32 i;
 
 	if (w->kind != LIQUID && w->kind != RIGID) return "This solver does not know this kind of world.";
-	if (w->kind == LIQUID && w->particle_count == 0) return "There is no liquid.";
+	if (w->kind == LIQUID && w->particle_count == 0) return "There is nothing to move: add liquid or a body that is not fixed.";
 	if (w->kind == RIGID && w->particle_count > 0) return "A rigid body world cannot have particles.";
 	if (w->kind == RIGID && w->body_count == 0) return "There are no bodies.";
 	if (w->body_count > most) {
@@ -313,6 +358,7 @@ static int load_world(const header_t *header)
 	const world_t *world = (const world_t *)payload;
 	const body_t *bodies = (const body_t *)(payload + sizeof(world_t));
 	const float *particles;
+	const liquid_group *groups;
 	const char *problem;
 	liquid_settings settings;
 	u32 i;
@@ -320,13 +366,16 @@ static int load_world(const header_t *header)
 	running = loaded = ready = 0;
 	app_status.state = "Connected";
 	if (header->length < sizeof(world_t) || world->body_count > MAX_PAYLOAD / sizeof(body_t) ||
-	    world->particle_count > MAX_PAYLOAD / 16 ||
-	    header->length != sizeof(world_t) + world->body_count * sizeof(body_t) + world->particle_count * 16) {
+	    world->particle_count > MAX_PAYLOAD / 16 || world->group_count > MAX_PAYLOAD / sizeof(liquid_group) ||
+	    header->length != sizeof(world_t) + world->body_count * sizeof(body_t) + world->particle_count * 16 +
+	        world->group_count * sizeof(liquid_group)) {
 		send_error(client, "Malformed LOAD_WORLD message.");
 		return 0;
 	}
 	particles = (const float *)(bodies + world->body_count);
+	groups = (const liquid_group *)(particles + world->particle_count * 4);
 	problem = world_problem(world, bodies, particles);
+	if (!problem) problem = groups_problem(world, groups);
 	if (problem) return send_error(client, "%s", problem);
 
 	if (world->kind == RIGID) {
@@ -351,8 +400,9 @@ static int load_world(const header_t *header)
 		fixed[i].angle = bodies[i].angle;
 		fixed[i].half_width = bodies[i].half_width;
 		fixed[i].half_height = bodies[i].half_height;
+		fixed[i].friction = bodies[i].friction;
 	}
-	if (!liquid_load(&settings, world->body_count, fixed, world->particle_count, particles)) {
+	if (!liquid_load(&settings, world->body_count, fixed, world->particle_count, particles, world->group_count, groups)) {
 		send_error(client, "The SPUs stopped answering. Restart the PS3 app.");
 		return 0;
 	}
@@ -431,7 +481,7 @@ static int handle_message(void)
 	switch (header.type) {
 	case HELLO: {
 		welcome_t welcome = { MAX_PARTICLES, MAX_WORKERS,
-			MAX_NODE_PARTICLES / CHUNK, 1 << CLUSTER_NODE | 1 << RIGID | 1 << LIQUID,
+			MAX_NODE_PARTICLES / CHUNK, 1 << CLUSTER_NODE | 1 << RIGID | 1 << LIQUID | 1 << GROUPS,
 			MAX_OBSTACLES, RIGID_MAX_BODIES, "PS3" };
 		return send_message(client, WELCOME, &welcome, sizeof(welcome));
 	}

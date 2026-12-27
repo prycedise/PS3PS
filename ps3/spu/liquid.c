@@ -4,13 +4,11 @@
  * around a cell are gathered once and serve all the particles of that cell, four at a time;
  * those out of range are masked out. */
 
-#include "solver.h"
+#include "liquid.h"
 
-#define OUT_BLOCK       512     /* results are sent in blocks of this many particles */
-#define CELL_BLOCK      128     /* cells fetched at once */
-#define MAX_NEARBY      256     /* vectors; about 17 is normal. More are left out. */
 #define FAR             1e18f   /* where to put what does not exist */
-
+/* What only bodies need is kept small: the SPU's memory is nearly full. */
+#define COMPACT         __attribute__((noinline, optimize("Os")))
 static vec_float4 *const x = big[0];
 static vec_float4 *const y = big[1];
 static vec_float4 *const a = big[2];          /* pressure, or x velocity */
@@ -20,14 +18,8 @@ static vec_float4 *const near_x = more, *const near_y = more + MAX_NEARBY;
 static vec_float4 *const near_a = more + 2 * MAX_NEARBY, *const near_b = more + 3 * MAX_NEARBY;
 static vec_float4 *const out_x = more + 4 * MAX_NEARBY;
 static vec_float4 *const out_y = more + 4 * MAX_NEARBY + OUT_BLOCK / 4;
-#define AFTER_OUT       (4 * MAX_NEARBY + 2 * (OUT_BLOCK / 4))
-static liquid_obstacle_t *const obstacles = (liquid_obstacle_t *)(more + AFTER_OUT);
-static liquid_cell_t *const cells = (liquid_cell_t *)(more + AFTER_OUT + MAX_OBSTACLES * 2); /* 2 vectors each */
-_Static_assert(sizeof(liquid_obstacle_t) == 32 && sizeof(liquid_cell_t) == 32, "layout");
-_Static_assert(AFTER_OUT + MAX_OBSTACLES * 2 + CELL_BLOCK * 2 <= MORE_VECTORS, "too much for more[]");
+static vec_float4 *const near_volume = more + EXTRA_AT;
 static uint32_t cells_from, cells_to; /* which ones are in there */
-
-#define L job.liquid
 
 /* Worked out once per command, for use with every particle */
 static vec_float4 near_range2, one_per_range, one_per_range2, cone_slope;
@@ -40,65 +32,16 @@ static void prepare_constants(void)
 	cone_slope = spu_splats(L.gradient_scale / L.range);
 }
 
-static inline vec_float4 at_least(vec_float4 v, vec_float4 least)
-{
-	return spu_sel(v, least, spu_cmpgt(least, v));
-}
-
-static inline vec_float4 size_of(vec_float4 v)
-{
-	return spu_andc(v, (vec_float4)spu_splats(0x80000000u));
-}
-
 /* Moves particles out of the obstacles they are in. */
-static void push_out(vec_float4 *px, vec_float4 *py, uint32_t vectors)
+static __attribute__((noinline)) void push_out(vec_float4 *px, vec_float4 *py, uint32_t vectors)
 {
-	const vec_float4 zero = spu_splats(0.0f), tiny = spu_splats(1e-12f);
-	const vec_uint4 sign = spu_splats(0x80000000u);
-	const vec_float4 radius = spu_splats(L.spacing / 2);
 	uint32_t i, k;
 
 	for (i = 0; i < vectors; i++) {
 		vec_float4 vx = px[i], vy = py[i];
 		for (k = 0; k < L.obstacle_count; k++) {
-			const liquid_obstacle_t *o = &obstacles[k];
-			const vec_float4 ox = spu_splats(o->x), oy = spu_splats(o->y), reach = spu_splats(o->reach);
-			const vec_float4 dx = spu_sub(vx, ox), dy = spu_sub(vy, oy);
-			const vec_float4 d2 = spu_madd(dx, dx, spu_mul(dy, dy));
-			vec_uint4 hit = spu_cmpgt(spu_mul(reach, reach), d2);
-			vec_float4 to_x, to_y;
-
-			if (spu_extract(spu_gather(hit), 0) == 0) continue;
-			if (o->half_height == 0) {
-				const vec_float4 scale = spu_mul(inverse_root(at_least(d2, tiny)), reach);
-				to_x = spu_madd(dx, scale, ox);
-				to_y = spu_madd(dy, scale, oy);
-			} else {
-				const vec_float4 sin = spu_splats(o->sin), cos = spu_splats(o->cos);
-				const vec_float4 width = spu_splats(o->half_width), height = spu_splats(o->half_height);
-				const vec_float4 u = spu_madd(cos, dx, spu_mul(sin, dy));
-				const vec_float4 v = spu_nmsub(sin, dx, spu_mul(cos, dy));
-				const vec_float4 size_u = size_of(u), size_v = size_of(v);
-				const vec_float4 gap_u = spu_sub(size_u, width), gap_v = spu_sub(size_v, height);
-				const vec_uint4 corner = spu_and(spu_cmpgt(gap_u, zero), spu_cmpgt(gap_v, zero));
-				const vec_uint4 by_u = spu_cmpgt(gap_u, gap_v);
-				const vec_float4 gap2 = at_least(spu_madd(gap_u, gap_u, spu_mul(gap_v, gap_v)), tiny);
-				const vec_float4 inverse = inverse_root(gap2);
-				const vec_float4 distance = spu_mul(gap2, inverse);
-				const vec_float4 push = spu_mul(spu_sub(radius, distance), inverse);
-				vec_float4 new_u, new_v;
-
-				hit = spu_and(hit, spu_and(spu_cmpgt(radius, gap_u), spu_cmpgt(radius, gap_v)));
-				hit = spu_andc(hit, spu_andc(corner, spu_cmpgt(radius, distance)));
-				new_u = spu_sel(size_u, spu_add(width, radius), by_u);
-				new_v = spu_sel(spu_add(height, radius), size_v, by_u);
-				new_u = spu_sel(new_u, spu_madd(gap_u, push, size_u), corner);
-				new_v = spu_sel(new_v, spu_madd(gap_v, push, size_v), corner);
-				new_u = spu_sel(new_u, u, sign);
-				new_v = spu_sel(new_v, v, sign);
-				to_x = spu_add(ox, spu_nmsub(sin, new_v, spu_mul(cos, new_u)));
-				to_y = spu_add(oy, spu_madd(sin, new_u, spu_mul(cos, new_v)));
-			}
+			vec_float4 to_x = vx, to_y = vy;
+			const vec_uint4 hit = push_from(&obstacles[k], vx, vy, &to_x, &to_y);
 			vx = spu_sel(vx, to_x, hit);
 			vy = spu_sel(vy, to_y, hit);
 		}
@@ -107,10 +50,69 @@ static void push_out(vec_float4 *px, vec_float4 *py, uint32_t vectors)
 	}
 }
 
-static inline vec_int4 round_down(vec_float4 v)
+/* ---- Bodies ---- */
+
+static uint8_t tags[MAX_PARTICLES] __attribute__((aligned(16)));    /* fetched for each PRESSURE */
+static body_share_t shares[256] __attribute__((aligned(16)));
+
+/* What is known about the particles of bodies is kept by place. Copies the first two numbers of
+ * each into two columns that hold the sorted particles from `first` to `end`. */
+static COMPACT void overlay(vec_float4 *to_x, vec_float4 *to_y, uint32_t source, uint32_t first, uint32_t end)
 {
-	const vec_int4 i = spu_convts(v, 0);
-	return spu_add(i, (vec_int4)spu_cmpgt(spu_convtf(i, 0), v)); /* the mask is -1 */
+	enum { BLOCK = 512 };
+	const vec_float4 *const from = more;
+	const uint16_t *const where = (const uint16_t *)(more + BLOCK);
+	uint32_t at, i;
+
+	for (at = 0; at < L.places; at += BLOCK) {
+		const uint32_t n = L.places - at < BLOCK ? L.places - at : BLOCK;
+		get(more, source + at * 16, n * 16);
+		get(more + BLOCK, L.where + at * 2, n * 2);
+		wait_for_dma();
+		for (i = 0; i < n; i++) {
+			const uint32_t to = where[i] - first; /* wraps around if it is not in there, as does NOWHERE */
+			if (to >= end - first) continue;
+			((float *)to_x)[to] = spu_extract(from[i], 0);
+			((float *)to_y)[to] = spu_extract(from[i], 1);
+		}
+	}
+}
+
+/* Whether any body has particles near a cell. */
+static inline int bodies_near(const liquid_cell_t *cell)
+{
+	const uint32_t *const four = (const uint32_t *)tags;
+	uint32_t r, i, any = 0;
+
+	for (r = 0; r < cell->range_count; r++)
+		for (i = cell->ranges[r].first / 4; i < (uint32_t)(cell->ranges[r].end + 3) / 4; i++) any |= four[i];
+	return any != 0;
+}
+
+/* The volumes, and weights if asked for, of what gather() collected. */
+static COMPACT void gather_shares(const liquid_cell_t *cell, vec_float4 *volume, vec_float4 *weight, int mark)
+{
+	const vec_float4 one = spu_splats(1.0f);
+	uint32_t n = 0, r, i, k;
+
+	for (r = 0; r < cell->range_count; r++) {
+		const uint32_t end = (cell->ranges[r].end + 3) / 4;
+		for (i = cell->ranges[r].first / 4; i < end && n < MAX_NEARBY; i++, n++) {
+			volume[n] = one;
+			if (weight) weight[n] = one;
+			if (((const uint32_t *)tags)[i] == 0) continue;
+			for (k = 0; k < 4; k++) {
+				const uint32_t tag = tags[i * 4 + k];
+				if (tag == 0) continue;
+				((float *)&volume[n])[k] = mark ? -shares[tag].volume : shares[tag].volume;
+				if (weight) ((float *)&weight[n])[k] = shares[tag].weight;
+			}
+		}
+	}
+	for (; n & 3; n++) {
+		volume[n] = one; /* these are far away */
+		if (weight) weight[n] = one;
+	}
 }
 
 static void predict(void)
@@ -149,6 +151,7 @@ static void predict(void)
 		y[i] = spu_madd(h, vy, y[i]);
 	}
 	push_out(x, y, vectors);
+	overlay(x, y, L.state, L.from, L.to); /* the bodies have done this already */
 	for (i = 0; i < vectors; i++) {
 		const vec_uint4 column = (vec_uint4)round_down(spu_mul(x[i], per_cell));
 		const vec_uint4 row = (vec_uint4)round_down(spu_mul(y[i], per_cell));
@@ -330,7 +333,10 @@ static inline __attribute__((always_inline)) uint32_t gather(const liquid_cell_t
 			if (extra > 1) near_b[n] = b[i];
 		}
 	}
-	for (; n & 3; n++) near_x[n] = near_y[n] = far_away; /* MAX_NEARBY is a multiple of 4 */
+	for (; n & 3; n++) { /* MAX_NEARBY is a multiple of 4 */
+		near_x[n] = near_y[n] = far_away;
+		near_a[n] = near_b[n] = spu_splats(0.0f);
+	}
 	return n;
 }
 
@@ -440,6 +446,116 @@ static inline void smooth(uint32_t i, uint32_t n, float *to_x, float *to_y)
 	*to_y = ((const float *)b)[i] + scale * add_up(SUM4(sum_y));
 }
 
+/* ---- The same three among bodies: slower, so only used near them ----
+ *
+ * Near_a and near_b, or near_volume, tell what each neighbour takes up and weighs. */
+
+static COMPACT float pressure_among(uint32_t i, uint32_t n)
+{
+	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f), tiny = spu_splats(1e-12f);
+	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
+	vec_float4 density = zero, sum_x = zero, sum_y = zero, squares = zero;
+	float excess, sx, sy;
+	uint32_t j;
+
+	for (j = 0; j < n; j++) {
+		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
+		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
+		const vec_uint4 close = spu_cmpgt(near_range2, r2);
+		const vec_float4 hill = spu_and(spu_nmsub(r2, one_per_range2, one), (vec_float4)close);
+		const vec_float4 safe = at_least(r2, tiny), inverse = inverse_root(safe);
+		const vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), one_per_range, one);
+		const vec_float4 slope = spu_and(spu_mul(spu_mul(cone_slope, inverse), spu_mul(cone, cone)), (vec_float4)close);
+		const vec_float4 g = spu_mul(slope, near_a[j]);
+		density = spu_madd(spu_mul(spu_mul(hill, hill), hill), near_a[j], density);
+		sum_x = spu_madd(g, dx, sum_x);
+		sum_y = spu_madd(g, dy, sum_y);
+		squares = spu_madd(spu_mul(spu_mul(g, g), near_b[j]), r2, squares);
+	}
+	excess = L.density_scale * add_up(density) - 1;
+	if (excess <= 0) return 0;
+	sx = add_up(sum_x);
+	sy = add_up(sum_y);
+	return excess / (add_up(squares) + sx * sx + sy * sy + L.softness);
+}
+
+static COMPACT void shift_among(uint32_t i, uint32_t n, float *to_x, float *to_y)
+{
+	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f), tiny = spu_splats(1e-12f);
+	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
+	const vec_float4 pressure = spu_splats(((const float *)a)[i]);
+	const uint32_t tag = tags[i];
+	const vec_float4 volume = spu_splats(tag ? shares[tag].volume : 1.0f);
+	const float weight = tag ? shares[tag].weight : 1.0f, most = 0.2f * L.spacing;
+	vec_float4 sum_x = zero, sum_y = zero;
+	uint32_t j;
+
+	/* Bodies have no pressure of their own, so they do not push each other here. */
+	for (j = 0; j < n; j++) {
+		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
+		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
+		const vec_float4 safe = at_least(r2, tiny), inverse = inverse_root(safe);
+		const vec_float4 cone = spu_nmsub(spu_mul(safe, inverse), one_per_range, one);
+		const vec_float4 g = spu_mul(spu_mul(cone_slope, inverse), spu_mul(cone, cone));
+		const vec_float4 both = spu_madd(pressure, near_b[j], spu_mul(near_a[j], volume));
+		const vec_float4 push = spu_and(spu_mul(g, both), (vec_float4)spu_cmpgt(near_range2, r2));
+		sum_x = spu_madd(push, dx, sum_x);
+		sum_y = spu_madd(push, dy, sum_y);
+	}
+	*to_x = ((const float *)x)[i] + within(weight * add_up(sum_x), most);
+	*to_y = ((const float *)y)[i] + within(weight * add_up(sum_y), most);
+}
+
+/* The volumes of bodies are negative here, as their particles do not slow each other down. */
+static COMPACT void smooth_among(uint32_t i, uint32_t n, float *to_x, float *to_y)
+{
+	const vec_float4 zero = spu_splats(0.0f), one = spu_splats(1.0f);
+	const vec_float4 px = spu_splats(((const float *)x)[i]), py = spu_splats(((const float *)y)[i]);
+	const vec_float4 vx = spu_splats(((const float *)a)[i]), vy = spu_splats(((const float *)b)[i]);
+	const uint32_t tag = tags[i];
+	const float drag = tag ? shares[tag].volume * shares[tag].weight : 1.0f;
+	const float scale = L.viscosity * L.density_scale * (drag < 1 ? drag : 1.0f);
+	vec_float4 sum_x = zero, sum_y = zero;
+	uint32_t j;
+
+	for (j = 0; j < n; j++) {
+		const vec_float4 dx = spu_sub(px, near_x[j]), dy = spu_sub(py, near_y[j]);
+		const vec_float4 r2 = spu_madd(dx, dx, spu_mul(dy, dy));
+		const vec_float4 hill = spu_and(spu_nmsub(r2, one_per_range2, one), (vec_float4)spu_cmpgt(near_range2, r2));
+		const vec_float4 volume = tag ? at_least(near_volume[j], zero) : size_of(near_volume[j]);
+		const vec_float4 weight = spu_mul(spu_mul(spu_mul(hill, hill), hill), volume);
+		sum_x = spu_madd(weight, spu_sub(near_a[j], vx), sum_x);
+		sum_y = spu_madd(weight, spu_sub(near_b[j], vy), sum_y);
+	}
+	*to_x = ((const float *)a)[i] + scale * add_up(sum_x);
+	*to_y = ((const float *)b)[i] + scale * add_up(sum_y);
+}
+
+/* Out of the obstacles, except for bodies: those see to it themselves. */
+static COMPACT void push_out_liquid(uint32_t at, uint32_t vectors)
+{
+	uint32_t i, k;
+
+	if (L.places == 0) {
+		push_out(out_x, out_y, vectors);
+		return;
+	}
+	for (i = 0; i < vectors; i++) {
+		vec_float4 px = out_x[i], py = out_y[i];
+		push_out(&px, &py, 1);
+		if (((const uint32_t *)tags)[at / 4 + i] == 0) {
+			out_x[i] = px;
+			out_y[i] = py;
+			continue;
+		}
+		for (k = 0; k < 4; k++) {
+			if (tags[at + i * 4 + k]) continue;
+			((float *)&out_x[i])[k] = ((const float *)&px)[k];
+			((float *)&out_y[i])[k] = ((const float *)&py)[k];
+		}
+	}
+}
+
 /* Goes through the slice block by block, and through each block cell by cell. */
 static inline __attribute__((always_inline)) void for_slice(uint32_t command, int extra, uint32_t to_x, uint32_t to_y)
 {
@@ -459,7 +575,16 @@ static inline __attribute__((always_inline)) void for_slice(uint32_t command, in
 
 			if (first >= block_end) break;
 			n = gather(cell, extra);
-			for (i = first; i < end; i++) {
+			if (L.places && bodies_near(cell)) {
+				if (command == COMMAND_LIQUID_PRESSURE) gather_shares(cell, near_a, near_b, 0);
+				else if (command == COMMAND_LIQUID_SHIFT) gather_shares(cell, near_b, 0, 0);
+				else gather_shares(cell, near_volume, 0, 1);
+				for (i = first; i < end; i++) {
+					if (command == COMMAND_LIQUID_PRESSURE) ox[i - at] = tags[i] ? 0 : pressure_among(i, n);
+					else if (command == COMMAND_LIQUID_SHIFT) shift_among(i, n, &ox[i - at], &oy[i - at]);
+					else smooth_among(i, n, &ox[i - at], &oy[i - at]);
+				}
+			} else for (i = first; i < end; i++) {
 				if (command == COMMAND_LIQUID_PRESSURE) ox[i - at] = pressure_of(i, n);
 				else if (command == COMMAND_LIQUID_SHIFT) shift(i, n, &ox[i - at], &oy[i - at]);
 				else smooth(i, n, &ox[i - at], &oy[i - at]);
@@ -467,7 +592,7 @@ static inline __attribute__((always_inline)) void for_slice(uint32_t command, in
 			if (cell->end > block_end) break; /* the next block has the rest of it */
 			c++;
 		}
-		if (command == COMMAND_LIQUID_SHIFT) push_out(out_x, out_y, size / 16);
+		if (command == COMMAND_LIQUID_SHIFT) push_out_liquid(at, size / 16);
 		put(out_x, to_x + at * 4, size);
 		if (command != COMMAND_LIQUID_PRESSURE) put(out_y, to_y + at * 4, size);
 	}
@@ -482,6 +607,7 @@ void liquid_command(uint32_t command)
 	switch (command) {
 	case COMMAND_LIQUID_LOAD:
 		get(obstacles, L.obstacles, L.obstacle_count * sizeof(liquid_obstacle_t));
+		if (L.places) get(shares, L.shares, sizeof(shares));
 		wait_for_dma();
 		break;
 	case COMMAND_LIQUID_PREDICT:
@@ -497,7 +623,9 @@ void liquid_command(uint32_t command)
 	case COMMAND_LIQUID_PRESSURE:
 		get(x, L.x, size);
 		get(y, L.y, size);
+		if (L.places) get(tags, L.tags, L.count);
 		wait_for_dma();
+		overlay(x, y, L.state, 0, L.count);
 		for_slice(COMMAND_LIQUID_PRESSURE, 0, L.pressure, 0);
 		break;
 	case COMMAND_LIQUID_SHIFT:
@@ -517,6 +645,8 @@ void liquid_command(uint32_t command)
 			a[i] = spu_mul(spu_sub(x[i], a[i]), per_h);
 			b[i] = spu_mul(spu_sub(y[i], b[i]), per_h);
 		}
+		overlay(x, y, L.state, 0, L.count);
+		overlay(a, b, L.motion, 0, L.count);
 		for_slice(COMMAND_LIQUID_VELOCITY, 2, L.vx, L.vy);
 		break;
 	}

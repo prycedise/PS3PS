@@ -28,7 +28,7 @@ for (var i = 0; i < args.Length; i++)
               --node ADDRESS     share gravity with the solver there, such as a PS3; repeat for more
               --compare ADDRESS  check another solver, such as the PS3, against this one
               --most N           check with at most this many particles or bodies
-              --only PART        check only gravity, rigid, liquid or cluster
+              --only PART        check only gravity, rigid, liquid, bodies or cluster
             """);
         return 1;
     }

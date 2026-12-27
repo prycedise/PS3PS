@@ -68,6 +68,7 @@ int main(uint64_t job_ea, uint64_t done_ea, uint64_t unused1, uint64_t unused2)
 		wait_for_dma();
 		if (command == COMMAND_GRAVITY_LOAD || command == COMMAND_GRAVITY_FORCES) gravity_command(command);
 		else if (command >= COMMAND_RIGID_FIRST) rigid_command(command);
+		else if (command >= COMMAND_BODIES_FIRST) bodies_command(command);
 		else liquid_command(command);
 
 		done.ticks = 0xffffffff - spu_read_decrementer();

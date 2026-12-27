@@ -6,9 +6,9 @@
 #include <ppu-asm.h>
 
 #include "app.h"
+#include "bodies.h"
 #include "liquid.h"
 
-#define PASSES  3       /* density corrections per substep */
 #define REACH   2.5f    /* range of influence, in particle spacings */
 
 typedef float column[MAX_PARTICLES] CACHE_ALIGNED;
@@ -32,8 +32,10 @@ static liquid_obstacle_t obstacles[MAX_OBSTACLES] CACHE_ALIGNED;
 
 static liquid_settings settings;
 static u32 count, padded, step;
+static int has_bodies, pointer_down;
 
-int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bodies, u32 n, const float *particles)
+int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bodies, u32 n, const float *particles,
+	u32 group_count, const liquid_group *groups)
 {
 	const float range = REACH * s->spacing, range_squared = range * range;
 	const int edge = (int)REACH + 1;
@@ -45,6 +47,8 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 	count = n;
 	padded = (n + CHUNK - 1) / CHUNK * CHUNK;
 	step = 0;
+	has_bodies = group_count > 0;
+	pointer_down = 0;
 
 	for (k = 0; k < padded; k++) {
 		const int real = k < n;
@@ -64,6 +68,7 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 		o->sin = sinf(b->angle);
 		o->cos = cosf(b->angle);
 		o->reach = sqrtf(b->half_width * b->half_width + b->half_height * b->half_height) + s->spacing / 2;
+		o->root_friction = sqrtf(b->friction);
 	}
 
 	/* Measure a square grid at the given spacing, and scale the kernels so that its density is 1. */
@@ -111,12 +116,15 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 		job->softness = 0.1f * gradients; /* keeps lone pairs from being flung apart */
 		job->viscosity = s->viscosity;
 	}
+	bodies_load(s, body_count, bodies, group_count, groups, group_count ? groups[0].first : n, particles);
 	return spus_run(COMMAND_LIQUID_LOAD, settings.workers);
 }
 
 void liquid_pointer(int down, float px, float py)
 {
 	u32 i;
+	pointer_down = down;
+	bodies_pointer(down, px, py);
 	for (i = 0; i < settings.workers; i++) {
 		liquid_job_t *job = &spu_jobs[i].liquid;
 		job->pointer_down = down;
@@ -158,6 +166,7 @@ static int substep(u64 *sorting)
 {
 	u64 sort_start;
 	u32 i;
+	const int holding = has_bodies && bodies_grab(vx, vy);
 
 	for (i = 0; i < settings.workers; i++) {
 		liquid_job_t *job = &spu_jobs[i].liquid;
@@ -165,11 +174,14 @@ static int substep(u64 *sorting)
 		job->from_y = ADDRESS(start_y);
 		job->x = ADDRESS(moved_x);
 		job->y = ADDRESS(moved_y);
+		job->pointer_down = pointer_down && !holding;
 	}
+	if (has_bodies && !bodies_predict()) return 0;
 	if (!spus_run(COMMAND_LIQUID_PREDICT, settings.workers)) return 0;
 
 	sort_start = __gettime();
 	if (!sort_into_cells()) return 0;
+	if (has_bodies && !bodies_find_near()) return 0;
 	*sorting += __gettime() - sort_start;
 
 	for (i = 0; i < settings.workers; i++) {
@@ -179,9 +191,11 @@ static int substep(u64 *sorting)
 		job->x = ADDRESS(x);
 		job->y = ADDRESS(y);
 	}
-	for (i = 0; i < PASSES; i++) {
+	for (i = 0; i < LIQUID_PASSES; i++) {
+		if (has_bodies && !bodies_touch()) return 0;
 		if (!spus_run(COMMAND_LIQUID_PRESSURE, settings.workers)) return 0;
 		if (!spus_run(COMMAND_LIQUID_SHIFT, settings.workers)) return 0;
+		if (has_bodies && !bodies_hold(i == LIQUID_PASSES - 1)) return 0;
 	}
 	if (!spus_run(COMMAND_LIQUID_VELOCITY, settings.workers)) return 0;
 	swap(&x, &start_x);
@@ -206,5 +220,6 @@ int liquid_frame_compute(solver_frame *frame, float *positions)
 		positions[id[i] * 2] = start_x[i];
 		positions[id[i] * 2 + 1] = start_y[i];
 	}
+	if (has_bodies) bodies_positions(positions);
 	return 1;
 }

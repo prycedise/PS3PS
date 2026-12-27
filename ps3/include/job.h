@@ -26,9 +26,17 @@
 #define COMMAND_LIQUID_PRESSURE 8   /* x -> pressure; keeps x for the next command */
 #define COMMAND_LIQUID_SHIFT    9   /* pressure -> x */
 #define COMMAND_LIQUID_VELOCITY 10  /* x, from_x -> vx */
-#define COMMAND_RIGID_FIRST     11
-#define COMMAND_RIGID_COLLIDE   11  /* bodies -> contacts */
-#define COMMAND_RIGID_SOLVE     12  /* contacts -> bodies; for one SPU only */
+/* For bodies among the liquid */
+#define COMMAND_BODIES_FIRST    11
+#define COMMAND_BODIES_PREDICT  11  /* vx -> state; comes before the same for liquid */
+#define COMMAND_BODIES_LABEL    12  /* sorted id -> where, tags; for one SPU only */
+#define COMMAND_BODIES_NEAR     13  /* state -> candidates */
+#define COMMAND_BODIES_TOUCH    14  /* state -> touching, poses */
+#define COMMAND_BODIES_CONTACT  15  /* those -> contact */
+#define COMMAND_BODIES_HOLD     16  /* x, contact -> state, back in shape */
+#define COMMAND_RIGID_FIRST     17
+#define COMMAND_RIGID_COLLIDE   17  /* bodies -> contacts */
+#define COMMAND_RIGID_SOLVE     18  /* contacts -> bodies; for one SPU only */
 
 typedef struct {
 	uint32_t count;         /* padded to a multiple of CHUNK; padding has mass 0 */

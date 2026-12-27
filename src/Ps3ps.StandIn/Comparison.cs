@@ -9,7 +9,7 @@ public static class Comparison
     private const int Steps = 20;
     private const float Tolerance = 0.02f; // in scenes 200 units across; only rounding should differ
 
-    public static readonly string[] Parts = ["gravity", "rigid", "liquid", "cluster"];
+    public static readonly string[] Parts = ["gravity", "rigid", "liquid", "bodies", "cluster"];
 
     /// <summary>Returns whether everything matched. Checks one of the <see cref="Parts"/>, or all of them.</summary>
     public static async Task<bool> RunAsync(string host, int port, TextWriter output, int limit = int.MaxValue, string? only = null)
@@ -30,6 +30,7 @@ public static class Comparison
             if (Wanted("gravity")) good &= await CompareGravity(client, signals, output, most, () => lost);
             if (Wanted("rigid") && client.Info.Supports(WorldKind.Rigid)) good &= await CompareRigid(client, signals, output, limit);
             if (Wanted("liquid") && client.Info.Supports(WorldKind.Liquid)) good &= await CompareLiquids(client, signals, output, most);
+            if (Wanted("bodies") && client.Info.MovesBodiesInLiquid) good &= await CompareBodies(client, signals, output, most);
             if (Wanted("cluster") && client.Info.IsNode)
             {
                 client.Dispose(); // a solver serves one client at a time
@@ -229,6 +230,137 @@ public static class Comparison
             output.WriteLine($"{frame.Count,9} {frame.Workers,7} {error,13:0.000000} {frame.ComputeUs / 1000.0 / LiquidSteps,11:0.000} {frame.ForceUs / 1000.0 / LiquidSteps,10:0.000}{(ok ? "" : "   WRONG")}");
         }
         return good;
+    }
+
+    /// <summary>
+    /// Moving bodies among liquid. As with rigid ones, simple scenes must end up in the same place, and
+    /// crowded ones must only behave the same: the middle of each body must be about where it is here.
+    /// </summary>
+    private static async Task<bool> CompareBodies(
+        SolverClient client, System.Collections.Concurrent.BlockingCollection<string> signals, TextWriter output, int most)
+    {
+        const float spacing = 0.1f;
+        static Body Fixed(float x, float y, float halfWidth, float halfHeight, float angle = 0) =>
+            new(x, y, angle, halfWidth, halfHeight, 0, 0, 0, 0, 0.6f, 0);
+        static Body Box(float x, float y, float half = 0.45f, Material material = Material.Solid, float density = 1) =>
+            new(x, y, 0, half, half, 0, 0, 0, density, 0.6f, 0, material);
+        static Body Ball(float x, float y, float radius = 0.5f, Material material = Material.Solid, float density = 1) =>
+            Box(x, y, radius, material, density) with { HalfHeight = 0 };
+        static Body Rope(float fromX, float fromY, float toX, float toY) => new((fromX + toX) / 2, (fromY + toY) / 2, MathF.Atan2(toY - fromY, toX - fromX),
+            MathF.Sqrt((toX - fromX) * (toX - fromX) + (toY - fromY) * (toY - fromY)) / 2, 0.05f, 0, 0, 0, 1, 0.5f, 0, Material.Rope);
+        static Particle[] Water(float left, float right, float top)
+        {
+            var random = new Random(3);
+            float Shake() => (random.NextSingle() - 0.5f) * 0.1f * spacing;
+            return [.. from i in Enumerable.Range(0, (int)((right - left) / spacing + 0.5f)) from j in Enumerable.Range(0, (int)(top / spacing + 0.5f))
+                select new Particle(left + (i + 0.5f) * spacing + Shake(), (j + 0.5f) * spacing + Shake(), 0, 0, 1)];
+        }
+        var floor = Fixed(0, -0.3f, 12, 0.3f);
+        Body[] tank = [floor, Fixed(-3.3f, 4, 0.3f, 4), Fixed(3.3f, 4, 0.3f, 4)];
+
+        var good = true;
+        output.WriteLine();
+        output.WriteLine($"{"bodies among liquid",-28} {"steps",5} {"largest error",13}   in particle spacings");
+        foreach (var (name, steps, tolerance, hold, bodies, liquid) in new (string, int, float, PointerState?, Body[], Particle[])[]
+        {
+            ("solid falling", 40, 0.05f, null, [Box(0, 50) with { Vx = 3, Spin = 5 }, Ball(5, 40) with { Spin = -8 }], []),
+            ("jelly falling", 40, 0.05f, null, [Box(0, 50, 0.6f, Material.Soft) with { Vx = 3, Spin = 5 }], []),
+            ("box landing", 60, 0.2f, null, [floor, Box(0, 1.2f)], []),
+            ("box landing on a corner", 60, 0.3f, null, [floor, Box(0, 1.5f) with { Angle = 0.4f }], []),
+            ("box sliding down", 60, 0.2f, null, [Fixed(0, 0, 9, 0.5f, 0.6f) with { Friction = 0.1f }, Box(-0.6f, 0.9f) with { Angle = 0.6f, Friction = 0.1f }], []),
+            ("jelly landing", 60, 0.3f, null, [floor, Ball(0, 1.5f, 0.7f, Material.Soft)], []),
+            ("ball hitting a ball", 40, 0.3f, null, [Ball(-2, 50.1f) with { Vx = 6 }, Ball(0, 50)], []),
+            ("ball on a rope", 90, 0.3f, null, [Fixed(0, 6, 0.5f, 0.15f), Rope(0, 6, -2.6f, 4.5f), Ball(-2.6f, 4.5f, 0.5f, Material.Solid, 4)], []),
+            ("jelly on a rope", 60, 0.4f, null, [Fixed(0, 6, 0.5f, 0.15f), Rope(0, 6, -2.6f, 4.5f), Ball(-2.6f, 4.5f, 0.5f, Material.Soft)], []),
+            ("box held by the mouse", 40, 0.2f, new(true, 0.3f, 5.2f), [floor, Box(0, 5)], []),
+            ("jelly held by the mouse", 40, 0.3f, new(true, 0.3f, 5.2f), [floor, Box(0, 5, 0.45f, Material.Soft)], []),
+            ("box dropped into liquid", 12, 0.2f, null, [.. tank, Box(0, 1.6f)], Water(-3, 3, 1)),
+            ("everything in liquid", 8, 0.2f, null, [.. tank, Box(-1.5f, 1.55f, 0.45f, Material.Soft), Ball(0, 1.6f, 0.5f, Material.Solid, 3), Rope(1, 1.2f, 2.5f, 1.3f)], Water(-3, 3, 1)),
+        })
+        {
+            var world = BodyParticles.MakeWorld(new() { Spacing = spacing, StepsPerFrame = steps, TargetFps = 0, Workers = 6 }, bodies, liquid);
+            await client.LoadAsync(world);
+            using var solver = new LiquidSolver(world, 1);
+            if (hold is { } pointer)
+            {
+                client.SendPointer(pointer);
+                solver.SetPointer(pointer);
+            }
+            await client.RunAsync(1);
+            var frame = await WaitForFrame(client, signals);
+            var error = frame.Count == world.Particles.Length && frame.Step == steps ? LargestDifference(solver, frame) / spacing : float.PositiveInfinity;
+            var ok = error <= tolerance; // false for NaN
+            good &= ok;
+            output.WriteLine($"{name,-28} {steps,5} {error,13:0.000000}{(ok ? "" : "   WRONG")}");
+            if (hold is not null) client.SendPointer(default);
+        }
+
+        // Too large for it, though not for the C# solver: it has to say so and carry on.
+        await client.LoadAsync(BodyParticles.MakeWorld(new() { Spacing = spacing }, [Box(0, 9, 3.2f)], []));
+        var answer = signals.TryTake(out var refusal, TimeSpan.FromMilliseconds(500)) ? $"refused (\"{refusal}\")" : "accepted";
+        output.WriteLine($"A body of {4096} particles: {answer}");
+
+        // Everything at once, for 3 seconds: two sizes, and the smaller one with any number of workers.
+        List<Body> Mix(int bodies)
+        {
+            List<Body> all = [.. tank, Fixed(0, 7, 0.5f, 0.15f), Rope(0, 7, -2, 6), Ball(-2, 6, 0.4f, Material.Solid, 3)];
+            for (var i = 0; i < bodies; i++)
+            {
+                float x = -2.4f + i % 5 * 1.2f, y = 2 + i / 5 * 1.1f;
+                all.Add((i % 4) switch
+                {
+                    0 => Box(x, y, 0.45f, Material.Soft),
+                    1 => Ball(x, y, 0.5f, Material.Solid, 0.5f),
+                    2 => Ball(x, y, 0.5f, Material.Soft),
+                    _ => Box(x, y, 0.4f, Material.Solid, 2),
+                });
+            }
+            return all;
+        }
+        output.WriteLine();
+        output.WriteLine($"{"particles",9} {"bodies",6} {"workers",7} {"ms per step",11} {"neighbours",10} {"slowest step",12}   behaviour");
+        var runs = Enumerable.Range(1, client.Info.Workers).Select(w => (Bodies: 6, Top: 1.5f, Workers: w)).Append((30, 5f, client.Info.Workers));
+        foreach (var (count, top, workers) in runs)
+        {
+            const int Frames = 180;
+            var world = BodyParticles.MakeWorld(new() { Spacing = spacing, TargetFps = 0, Workers = workers }, [.. Mix(count)], Water(-3, 3, top));
+            if (world.Particles.Length > most) continue;
+            await client.LoadAsync(world);
+            await client.RunAsync(Frames);
+            using var solver = new LiquidSolver(world, Math.Min(Wire.MaxWorkers, Environment.ProcessorCount));
+            var (ours, frame) = (new Frame(), new Frame());
+            var (total, near, slowest, seen) = (0.0, 0.0, 0u, 0);
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (frame.Step < Frames)
+            {
+                if (waited.Elapsed.TotalSeconds > 120) throw new TimeoutException("The frames stopped.");
+                if (signals.TryTake(out var problem)) throw new ProtocolException(problem);
+                if (!client.TryTakeFrame(ref frame)) { await Task.Delay(1); continue; }
+                seen++;
+                total += frame.ComputeUs / 1000.0;
+                near += frame.ForceUs / 1000.0;
+                slowest = Math.Max(slowest, frame.ComputeUs);
+            }
+            for (var i = 0; i < Frames; i++) solver.ComputeFrame(ours);
+            var (theirHeight, theirOutside) = Heights(world, frame);
+            var (ourHeight, _) = Heights(world, ours);
+            var ok = theirOutside <= 0.05f && MathF.Abs(theirHeight - ourHeight) <= 0.1f * ourHeight; // false for NaN
+            good &= ok;
+            output.WriteLine($"{world.Particles.Length,9} {world.Groups.Length,6} {workers,7} {total / seen,11:0.000} {near / seen,10:0.000} {slowest / 1000.0,12:0.000}   average height {theirHeight:0.000} (here: {ourHeight:0.000}){(theirOutside > 0.05f ? $", {theirOutside:0.00} outside" : "")}{(ok ? "" : "   WRONG")}");
+        }
+        return good;
+
+        static (float Height, float Outside) Heights(World world, Frame frame)
+        {
+            float height = 0, outside = 0;
+            for (var i = 0; i < frame.Count; i++)
+            {
+                float x = frame.Positions[i * 2], y = frame.Positions[i * 2 + 1];
+                height += y / frame.Count;
+                outside = MathF.Max(outside, MathF.Max(MathF.Abs(x) - 3, -y));
+            }
+            return (height, outside);
+        }
     }
 
     /// <summary>Runs scenes shared with the other solver, and on this PC alone.</summary>

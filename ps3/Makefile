@@ -15,7 +15,7 @@ BUILDDIR    := $(B)/package
 .DEFAULT_GOAL := all
 include $(PSL1GHT)/ppu_rules
 
-OBJECTS     := $(addprefix $(B)/,main.o server.o spus.o gravity.o liquid.o rigid.o screen.o spu_program.o)
+OBJECTS     := $(addprefix $(B)/,main.o server.o spus.o gravity.o liquid.o bodies.o rigid.o screen.o spu_program.o)
 HEADERS     := $(wildcard include/*.h)
 CFLAGS      := -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -mcpu=cell $(MACHDEP) -Iinclude $(LIBPSL1GHT_INC)
 LIBS        := -lrsx -lgcm_sys -lnetctl -lnet -lsysutil -lsysmodule -lrt -llv2 -lm
@@ -39,11 +39,20 @@ $(B)/%.o: source/%.c $(HEADERS) | $(B)
 $(B)/spu_program.o: source/spu_program.S $(B)/spu.elf
 	$(CC) $(MACHDEP) -mcpu=cell -I$(B) -Wa,-I$(B) -c $< -o $@
 
-SPU_SOURCES := spu/main.c spu/gravity.c spu/liquid.c spu/rigid.c
+SPU_OBJECTS := $(addprefix $(B)/spu_,main.o gravity.o liquid.o bodies.o rigid.o)
 
-$(B)/spu.elf: $(SPU_SOURCES) spu/solver.h $(wildcard include/*job.h) | $(B)
-	$(PS3DEV)/spu/bin/spu-gcc $(SPU_CFLAGS) $(SPU_SOURCES) $(SPU_LDFLAGS) -o $@
+# An SPU has 256 KB for the program, its data and its stack, so what is not a tight loop is kept small.
+$(B)/spu_bodies.o: SPU_CFLAGS += -Os
+$(B)/spu_rigid.o: SPU_CFLAGS += -O2
+
+$(B)/spu_%.o: spu/%.c spu/solver.h spu/liquid.h $(wildcard include/*job.h) | $(B)
+	$(PS3DEV)/spu/bin/spu-gcc $(SPU_CFLAGS) -c $< -o $@
+
+$(B)/spu.elf: $(SPU_OBJECTS)
+	$(PS3DEV)/spu/bin/spu-gcc $^ $(SPU_LDFLAGS) -o $@
 	$(PS3DEV)/spu/bin/spu-size $@
+	@size=$$($(PS3DEV)/spu/bin/spu-size $@ | awk 'NR == 2 { print $$4 }'); \
+		if [ $$size -gt 251904 ]; then echo "The SPU program leaves less than 10 KB for the stack." >&2; rm $@; exit 1; fi
 
 $(B):
 	mkdir -p $@
