@@ -56,10 +56,34 @@ You need a console with custom firmware that can install packages, on the same n
 2. Build: `bash ps3/build.sh`
 3. Copy `ps3/build/ps3ps.pkg` to the console, install it from Package Manager, and start it. It
    shows its address.
-4. In the designer, choose PS3 as the solver and enter that address. For a cluster, choose Cluster
-   and enter one or more addresses, separated by commas.
+4. In the designer, choose PS3 as the solver and enter that address. To share the work between
+   several machines, see below.
 
 The connection has no password or encryption, so only use it on a network you trust.
+
+## Use several PS3s
+
+1. Install the package on each PS3. `ps3ps-1.0.0.pkg` from the
+   [Releases](https://github.com/prycedise/PS3PS/releases) will do. All of them need custom firmware
+   and must be on the same network as the PC.
+2. Start it on each one and note the address it shows.
+3. In the designer, open the Gravity tab, choose Cluster as the solver, and enter all the addresses,
+   separated by commas: `192.168.0.10, 192.168.0.11`
+4. Press Run. The status line lists the PC and every PS3.
+
+Faster machines get more of the work, and any that slow things down are left out.
+
+- All machines must be running when you press Run. If one drops out later, the rest carry on.
+- Only gravity can be shared. Rigid bodies and liquid run on one machine.
+- It pays off in big scenes, from about 16000 particles, and with network cables rather than Wi-Fi.
+- More machines make it faster, not bigger: the limit stays at 32768 particles.
+- A router can give a PS3 a new address after a restart. Reserve one for each console if you can.
+
+Another PC can join too: run `Ps3ps.StandIn.exe --lan` from the solver download on it, let it through
+the firewall if Windows asks, and add its address to the list.
+
+So far this has been tested with one real PS3, and with several solvers on one PC, but not yet with
+several real PS3s.
 
 ## Check it
 
