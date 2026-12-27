@@ -41,7 +41,7 @@ typedef struct {
 
 typedef struct {
 	u32 max_particles, workers;
-	u32 kinds;
+	u16 max_node_chunks, kinds; /* the former in units of CHUNK particles */
 	u16 max_obstacles, max_bodies; /* fixed ones among liquid; rigid ones */
 	char name[32];
 } welcome_t;
@@ -368,7 +368,7 @@ static int load_node(const header_t *header)
 
 	running = loaded = ready = 0;
 	node_count = 0;
-	if (header->length < sizeof(node_load_t) || load->count == 0 || load->count > MAX_PARTICLES ||
+	if (header->length < sizeof(node_load_t) || load->count == 0 || load->count > MAX_NODE_PARTICLES ||
 	    load->count % CHUNK || header->length != sizeof(node_load_t) + load->count * 4) {
 		send_error(client, "Malformed NODE_LOAD message, or too many particles for this node.");
 		return 0;
@@ -430,7 +430,8 @@ static int handle_message(void)
 
 	switch (header.type) {
 	case HELLO: {
-		welcome_t welcome = { MAX_PARTICLES, MAX_WORKERS, 1 << CLUSTER_NODE | 1 << RIGID | 1 << LIQUID,
+		welcome_t welcome = { MAX_PARTICLES, MAX_WORKERS,
+			MAX_NODE_PARTICLES / CHUNK, 1 << CLUSTER_NODE | 1 << RIGID | 1 << LIQUID,
 			MAX_OBSTACLES, RIGID_MAX_BODIES, "PS3" };
 		return send_message(client, WELCOME, &welcome, sizeof(welcome));
 	}

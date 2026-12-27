@@ -33,7 +33,7 @@ public static class Comparison
             if (Wanted("cluster") && client.Info.IsNode)
             {
                 client.Dispose(); // a solver serves one client at a time
-                good &= await CompareAsNode($"{host}:{port}", output, most);
+                good &= await CompareAsNode($"{host}:{port}", output, Math.Min(limit, client.Info.ParticlesAsNode));
             }
             output.WriteLine(good ? "All results match." : "Some results do not match.");
             return good;
@@ -239,11 +239,11 @@ public static class Comparison
         using var node = await NodeClient.ConnectAsync(address, TimeSpan.FromSeconds(5));
         var workers = Math.Min(Wire.MaxWorkers, Environment.ProcessorCount);
         var good = true;
-        foreach (var count in new[] { 100, Math.Min(1000, most), most }.Distinct())
+        foreach (var count in new[] { 100, 1000, 8192, 16384, most }.Select(n => Math.Min(n, most)).Distinct())
         {
             var scene = RandomScene(count, 0);
             using var alone = new GravitySolver(scene, workers);
-            using var cluster = new ClusterSolver(scene, workers, [node]);
+            using var cluster = new ClusterSolver(scene, workers, [node], useAll: true);
             Frame a = new(), b = new();
             alone.ComputeFrame(a);
             cluster.ComputeFrame(b);

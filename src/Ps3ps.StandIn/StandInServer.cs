@@ -24,19 +24,21 @@ public sealed class StandInServer : IDisposable
 
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
 
+    /// <param name="maxParticles">By default as many as the PS3; for a cluster, as many as its nodes accept.</param>
     /// <param name="nodes">
     /// Addresses of other solvers. If given, this server is a cluster: it runs gravity only, and
     /// shares the work with them.
     /// </param>
     public StandInServer(
-        IPAddress address, int port, int maxParticles = DefaultMaxParticles, Action<string>? log = null, string[]? nodes = null)
+        IPAddress address, int port, int? maxParticles = null, Action<string>? log = null, string[]? nodes = null)
     {
         this.nodes = nodes;
         this.log = log ?? (_ => { });
         var workers = Math.Min(Wire.MaxWorkers, Environment.ProcessorCount);
         info = nodes is null
-            ? new("Stand-in", maxParticles, workers, Wire.BodyLimit, 1 | 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid)
-            : new("Cluster", maxParticles, workers);
+            ? new("Stand-in", maxParticles ?? DefaultMaxParticles, workers, Wire.BodyLimit,
+                1 | 1u << (int)WorldKind.Rigid | 1u << (int)WorldKind.Liquid, 0, Wire.ParticleLimit)
+            : new("Cluster", maxParticles ?? Wire.ParticleLimit, workers);
         listener = new TcpListener(address, port);
         listener.Start();
         new Thread(AcceptLoop) { IsBackground = true, Name = "Stand-in listener" }.Start();
@@ -150,18 +152,17 @@ public sealed class StandInServer : IDisposable
         public void Run()
         {
             if (messages.Receive(out _).Type != MessageType.Hello) throw new ProtocolException("Expected HELLO.");
-            var welcome = info;
             if (nodeAddresses is not null)
             {
                 var missing = ConnectNodes();
                 if (missing.Count > 0) throw new ProtocolException(missing[0]);
-                welcome = info with
+                info = info with
                 {
-                    MaxParticles = Math.Min(info.MaxParticles, nodes.Min(n => n.Info.MaxParticles)),
+                    MaxParticles = Math.Min(info.MaxParticles, nodes.Min(n => n.Info.ParticlesAsNode)),
                     Name = $"Cluster of {nodes.Count + 1}",
                 };
             }
-            messages.Send(MessageType.Welcome, 0, Wire.EncodeWelcome(welcome));
+            messages.Send(MessageType.Welcome, 0, Wire.EncodeWelcome(info));
 
             using var timer = new FineTimer();
             while (true)
@@ -242,7 +243,7 @@ public sealed class StandInServer : IDisposable
                 case MessageType.NodeLoad when nodeAddresses is null:
                     Unload();
                     var (gravity, softening, mass) = Wire.DecodeNodeLoad(payload);
-                    if (mass.Length > info.MaxParticles) throw new ProtocolException("Too many particles for this node.");
+                    if (mass.Length > info.ParticlesAsNode) throw new ProtocolException("Too many particles for this node.");
                     asNode = new(gravity, softening, mass, info.Workers);
                     log($"part of a cluster, {mass.Length} particles");
                     break;

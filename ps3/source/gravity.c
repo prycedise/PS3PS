@@ -8,8 +8,9 @@
 
 static float x[MAX_PARTICLES] CACHE_ALIGNED, y[MAX_PARTICLES] CACHE_ALIGNED;
 static float vx[MAX_PARTICLES] CACHE_ALIGNED, vy[MAX_PARTICLES] CACHE_ALIGNED;
-static float ax[MAX_PARTICLES] CACHE_ALIGNED, ay[MAX_PARTICLES] CACHE_ALIGNED;
-static float mass[MAX_PARTICLES] CACHE_ALIGNED;
+/* These also serve when we are a node of a cluster. */
+static float ax[MAX_NODE_PARTICLES] CACHE_ALIGNED, ay[MAX_NODE_PARTICLES] CACHE_ALIGNED;
+static float mass[MAX_NODE_PARTICLES] CACHE_ALIGNED;
 
 static gravity_settings settings;
 static u32 count, padded, step;

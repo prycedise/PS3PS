@@ -47,7 +47,8 @@ Types from 8 on were added after the first PS3 app. WELCOME says whether a solve
 |---|---|---|
 | 0 | u32 | most particles the solver accepts |
 | 4 | u32 | workers available (1–6) |
-| 8 | u32 | kinds of world accepted by LOAD_WORLD, and more: bit 0 (value 1) = can be a node of a cluster, bit 1 (value 2) = rigid, bit 2 (value 4) = liquid. 0 = LOAD only |
+| 8 | u16 | most particles, padding included, as a node of a cluster, in units of 32; 0 = the same as at offset 0 |
+| 10 | u16 | kinds of world accepted by LOAD_WORLD, and more: bit 0 (value 1) = can be a node of a cluster, bit 1 (value 2) = rigid, bit 2 (value 4) = liquid. 0 = LOAD only |
 | 12 | u16 | most bodies in a liquid world, 0 = the same as in a rigid one |
 | 14 | u16 | most bodies in a rigid world |
 | 16 | char[32] | solver name, UTF-8, zero padded |
@@ -107,7 +108,12 @@ a spring; in a liquid, it pulls nearby particles. Send it only to solvers that a
 A cluster is itself a client of each of its nodes. It moves the particles; a node only works out
 accelerations, for the slice that each ACCELERATE asks for, and answers with ACCELERATIONS. A
 node needs no RUN and sends no frames. All arrays are padded with massless particles to a
-multiple of 32, and so are `from` and `to`. P is the padded count.
+multiple of 32, and so are `from` and `to`. P is the padded count. It can be larger than the scenes
+that the node accepts by itself: WELCOME says how large. The PS3 takes 32768 instead of 8192, because
+its SPUs then fetch the particles in parts instead of holding all of them.
+
+A cluster need not use all of its nodes all the time. The stand-in tries now and then whether it is
+faster with or without each of them, and leaves out those that only slow it down.
 
 NODE_LOAD:
 

@@ -27,9 +27,12 @@ public readonly record struct MessageHeader(MessageType Type, uint RunId, int Le
 /// a node of a cluster.
 /// </param>
 /// <param name="MaxObstacles">The most bodies among liquid. 0 means the same as MaxBodies.</param>
+/// <param name="MaxNodeParticles">The most particles as a node of a cluster. 0 means the same as MaxParticles.</param>
 public sealed record SolverInfo(
-    string Name, int MaxParticles, int Workers, int MaxBodies = 0, uint Kinds = 0, int MaxObstacles = 0)
+    string Name, int MaxParticles, int Workers, int MaxBodies = 0, uint Kinds = 0, int MaxObstacles = 0,
+    int MaxNodeParticles = 0)
 {
+    public int ParticlesAsNode => MaxNodeParticles > 0 ? MaxNodeParticles : MaxParticles;
     public int BodiesIn(WorldKind kind) => kind == WorldKind.Liquid && MaxObstacles > 0 ? MaxObstacles : MaxBodies;
     public bool Supports(WorldKind kind) => (Kinds >> (int)kind & 1) != 0;
     public bool IsNode => (Kinds & 1) != 0;
@@ -118,7 +121,7 @@ public static class Wire
         var d = new byte[WelcomeSize];
         PutU32(d, 0, (uint)info.MaxParticles);
         PutU32(d, 4, (uint)info.Workers);
-        PutU32(d, 8, info.Kinds);
+        PutU32(d, 8, info.Kinds & 0xffff | (uint)(info.MaxNodeParticles / NodeChunk) << 16);
         PutU32(d, 12, (uint)info.MaxBodies | (uint)info.MaxObstacles << 16);
         Encoding.UTF8.GetEncoder().Convert(info.Name, d.AsSpan(16, NameSize), true, out _, out _, out _);
         return d;
@@ -132,7 +135,8 @@ public static class Wire
         if (end >= 0) name = name[..end];
         return new(Encoding.UTF8.GetString(name),
             (int)Math.Min(U32(s, 0), ParticleLimit), (int)Math.Min(U32(s, 4), MaxWorkers),
-            (int)Math.Min(U32(s, 12) & 0xffff, BodyLimit), U32(s, 8), (int)Math.Min(U32(s, 12) >> 16, BodyLimit));
+            (int)Math.Min(U32(s, 12) & 0xffff, BodyLimit), U32(s, 8) & 0xffff, (int)Math.Min(U32(s, 12) >> 16, BodyLimit),
+            (int)Math.Min((U32(s, 8) >> 16) * NodeChunk, ParticleLimit));
     }
 
     public static byte[] EncodeRun(uint frames)

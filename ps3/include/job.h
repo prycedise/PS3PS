@@ -9,6 +9,8 @@
 #define MAX_WORKERS     6
 /* x, y and mass of every particle take 96 KB of an SPU's 256 KB at this size. */
 #define MAX_PARTICLES   8192
+/* As a node of a cluster we have gravity from more, which the SPUs fetch in parts. */
+#define MAX_NODE_PARTICLES  32768
 /* Work is split, and arrays are padded, in units of one 128-byte cache line of floats. */
 #define CHUNK           32
 
