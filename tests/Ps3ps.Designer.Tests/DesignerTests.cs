@@ -161,6 +161,48 @@ public class DesignerTests
     }, SceneKind.Rigid);
 
     [Fact]
+    public void LaunchToolSetsStartingSpeeds() => WithCanvas((canvas, document, options) =>
+    {
+        document.Reset([], [options.Body(0, 0, 10, 10), options.Body(60, 0, 10, 0), options.Body(-60, 0, 10, 10, isFixed: true)]);
+        canvas.Tool = Tool.Launch;
+        Drag(canvas, new(306, 200), new(315, 185)); // grabbed off-centre: the arrow still starts in the middle
+        Assert.Equal([(40, 40), (0, 0), (0, 0)], Speeds());
+        Assert.Equal((0, 0), (document.Bodies[0].X, document.Bodies[0].Y));
+
+        Drag(canvas, new(210, 200), new(240, 200)); // fixed
+        Drag(canvas, new(300, 300), new(340, 300)); // nothing there
+        canvas.PointerDown(new(390, 200), MouseButton.Left);
+        canvas.PointerMove(new(420, 200));
+        canvas.CancelDrag();
+        Assert.Equal([(40, 40), (0, 0), (0, 0)], Speeds());
+
+        document.SelectAll(SceneKind.Rigid); // now they go together, but not the fixed one
+        Drag(canvas, new(390, 200), new(390, 185));
+        Assert.Equal([(0, 40), (0, 40), (0, 0)], Speeds());
+        document.Undo(); // which also clears the selection
+        Assert.Equal([(40, 40), (0, 0), (0, 0)], Speeds());
+
+        Drag(canvas, new(300, 200), new(300, 200)); // a click stops it
+        Assert.Equal([(0, 0), (0, 0), (0, 0)], Speeds());
+        Drag(canvas, new(300, 200), new(600, 200)); // 200 units would be 800
+        Assert.Equal((200, 0), Speeds()[0]);
+
+        (float, float)[] Speeds() => [.. document.Bodies.Select(b => (MathF.Round(b.Vx, 2), MathF.Round(b.Vy, 2)))];
+    }, SceneKind.Rigid);
+
+    [Fact]
+    public void ExampleScenesFitOnAPs3()
+    {
+        var files = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "scenes"), "*.ps3ps");
+        Assert.True(files.Length >= 3);
+        foreach (var file in files)
+        {
+            var design = SceneDocument.Load(file);
+            Assert.Null(design.Kind == SceneKind.Gravity ? design.ToScene().Validate(8192) : design.ToWorld().Validate(2000, 8192));
+        }
+    }
+
+    [Fact]
     public void LiquidFillsAroundBodies() => WithCanvas((canvas, document, options) =>
     {
         options.Spacing = 2;

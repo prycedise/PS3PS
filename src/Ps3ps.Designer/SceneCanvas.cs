@@ -6,7 +6,7 @@ using Ps3ps.Protocol;
 
 namespace Ps3ps.Designer;
 
-public enum Tool { Select, Particle, Brush, Disk, Box, Circle, Wall, Pyramid, Fill, Erase }
+public enum Tool { Select, Particle, Brush, Disk, Box, Circle, Wall, Pyramid, Launch, Fill, Erase }
 
 /// <summary>Which world point is in the middle, and how many device-independent pixels a unit takes.</summary>
 public readonly record struct View(double X, double Y, double Zoom);
@@ -18,6 +18,7 @@ public sealed class SceneCanvas : FrameworkElement
     private static readonly Pen GridPen = FrozenPen(Color.FromRgb(0x18, 0x1E, 0x29), 1);
     private static readonly Pen AxisPen = FrozenPen(Color.FromRgb(0x2B, 0x35, 0x46), 1);
     private static readonly Pen ToolPen = FrozenPen(Color.FromRgb(0xE8, 0xEE, 0xF7), 1.5);
+    private static readonly Pen LaunchPen = FrozenPen(Color.FromRgb(0xFF, 0xE0, 0x8A), 2);
     private static readonly Brush MarqueeFill = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0x6C, 0xB4, 0xFF)));
 
     // Particle colours as light to add up, so dense regions glow. Light, heavy, selected.
@@ -49,11 +50,21 @@ public sealed class SceneCanvas : FrameworkElement
     private double dpiScale = 1;
     private bool pixelsStale = true;
 
-    private enum Drag { None, Pan, Place, Brush, Erase, Shape, Move, Marquee, Poke }
+    private enum Drag { None, Pan, Place, Brush, Erase, Shape, Move, Marquee, Launch, Poke }
     private Drag drag;
     private Point dragStart, mouse;
     private bool mouseInside;
+    private int launched; // the body that Drag.Launch started on
     private bool edited; // whether this drag has made its undo step yet
+
+    /// <summary>
+    /// The speed that each unit of a launch arrow stands for: the arrow shows how far the body would
+    /// go in a quarter of a second.
+    /// </summary>
+    internal const float LaunchScale = 4;
+
+    /// <summary>Solvers do not let bodies go faster.</summary>
+    private const float FastestLaunch = 200;
 
     /// <summary>The tools add a particle too many, for example.</summary>
     public event Action<string>? Message;
@@ -212,6 +223,7 @@ public sealed class SceneCanvas : FrameworkElement
         if (pixelsStale) DrawParticles();
         dc.DrawImage(bitmap, area);
         DrawBodies(dc);
+        DrawLaunches(dc);
         DrawTool(dc);
     }
 
@@ -258,6 +270,18 @@ public sealed class SceneCanvas : FrameworkElement
             pens[i].Close();
             shapes[i].Freeze();
             dc.DrawGeometry(BodyFills[i], BodyPen, shapes[i]);
+        }
+    }
+
+    /// <summary>An arrow on every body that starts with a speed.</summary>
+    private void DrawLaunches(DrawingContext dc)
+    {
+        if (IsPlaying || options.Kind != SceneKind.Rigid) return;
+        for (var i = 0; i < document.Bodies.Count; i++)
+        {
+            var b = document.Bodies[i];
+            if (b.IsFixed || (b.Vx == 0 && b.Vy == 0) || (drag == Drag.Launch && LaunchesWith(i))) continue;
+            DrawArrow(dc, LaunchPen, ToScreen(b.X, b.Y), ToScreen(b.X + b.Vx / LaunchScale, b.Y + b.Vy / LaunchScale));
         }
     }
 
@@ -371,7 +395,19 @@ public sealed class SceneCanvas : FrameworkElement
         {
             case Drag.Place:
                 dc.DrawEllipse(null, ToolPen, dragStart, 4, 4);
-                DrawArrow(dc, dragStart, mouse);
+                DrawArrow(dc, ToolPen, dragStart, mouse);
+                return;
+            case Drag.Launch when (mouse - dragStart).Length >= 4:
+                var v = LaunchVelocity();
+                for (var i = 0; i < document.Bodies.Count; i++)
+                {
+                    if (!LaunchesWith(i)) continue;
+                    var b = document.Bodies[i];
+                    DrawArrow(dc, LaunchPen, ToScreen(b.X, b.Y), ToScreen(b.X + v.X / LaunchScale, b.Y + v.Y / LaunchScale));
+                }
+                var label = new FormattedText($"speed {v.Length:0.0}", System.Globalization.CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight, new Typeface("Segoe UI"), 13, LaunchPen.Brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                dc.DrawText(label, mouse + new Vector(14, 10));
                 return;
             case Drag.Shape when tool is Tool.Box or Tool.Fill:
                 dc.DrawRectangle(MarqueeFill, ToolPen, new(dragStart, mouse));
@@ -391,15 +427,15 @@ public sealed class SceneCanvas : FrameworkElement
             dc.DrawEllipse(null, ToolPen, mouse, options.BrushRadius * zoom, options.BrushRadius * zoom);
     }
 
-    private static void DrawArrow(DrawingContext dc, Point from, Point to)
+    private static void DrawArrow(DrawingContext dc, Pen pen, Point from, Point to)
     {
         var along = to - from;
         if (along.Length < 4) return;
-        dc.DrawLine(ToolPen, from, to);
+        dc.DrawLine(pen, from, to);
         along.Normalize();
         var across = new Vector(-along.Y, along.X);
-        dc.DrawLine(ToolPen, to, to - along * 9 + across * 5);
-        dc.DrawLine(ToolPen, to, to - along * 9 - across * 5);
+        dc.DrawLine(pen, to, to - along * 9 + across * 5);
+        dc.DrawLine(pen, to, to - along * 9 - across * 5);
     }
 
     // ---- Mouse ----
@@ -465,6 +501,12 @@ public sealed class SceneCanvas : FrameworkElement
                 edited = false;
                 Erase();
                 return Drag.Erase;
+            case Tool.Launch:
+                launched = HitBody(mouse);
+                if (launched >= 0 && !document.Bodies[launched].IsFixed) return Drag.Launch;
+                Message?.Invoke(launched < 0 ? "Press on a box or circle and drag to launch it."
+                    : "This one is fixed in place, so it cannot be launched.");
+                return Drag.None;
         }
 
         var extend = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
@@ -536,6 +578,9 @@ public sealed class SceneCanvas : FrameworkElement
                 break;
             case Drag.Shape when distance >= 4:
                 FinishShape(from, to);
+                break;
+            case Drag.Launch:
+                Launch(distance < 4 ? default : LaunchVelocity()); // a click stops it
                 break;
             case Drag.Poke:
                 Poke(false);
@@ -682,6 +727,29 @@ public sealed class SceneCanvas : FrameworkElement
             var p = document.Particles[i];
             document.Particles[i] = p with { X = p.X + (float)by.X, Y = p.Y - (float)by.Y };
         }
+        document.NotifyChanged();
+    }
+
+    /// <summary>Launching a selected body launches the whole selection.</summary>
+    private bool LaunchesWith(int i) =>
+        i == launched || (document.Selected.Contains(launched) && document.Selected.Contains(i) && !document.Bodies[i].IsFixed);
+
+    /// <summary>The arrow goes from the middle of the body to the mouse.</summary>
+    private Vector LaunchVelocity()
+    {
+        var b = document.Bodies[launched];
+        var velocity = (ToWorld(mouse) - new Point(b.X, b.Y)) * LaunchScale;
+        return velocity.Length > FastestLaunch ? velocity * (FastestLaunch / velocity.Length) : velocity;
+    }
+
+    private void Launch(Vector velocity)
+    {
+        var (vx, vy) = ((float)velocity.X, (float)velocity.Y);
+        var changed = Enumerable.Range(0, document.Bodies.Count)
+            .Where(i => LaunchesWith(i) && (document.Bodies[i].Vx, document.Bodies[i].Vy) != (vx, vy)).ToArray();
+        if (changed.Length == 0) return;
+        document.Checkpoint();
+        foreach (var i in changed) document.Bodies[i] = document.Bodies[i] with { Vx = vx, Vy = vy };
         document.NotifyChanged();
     }
 

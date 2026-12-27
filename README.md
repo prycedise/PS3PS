@@ -19,9 +19,18 @@ Ready-made downloads for Windows and the PS3 are under
 
 ![A wave of liquid washing around a circle and a ramp](docs/images/liquid.png)
 
-![Two disks of orbiting particles about to collide](docs/images/gravity.png)
+![Two spiral galaxies pulling each other apart](docs/images/gravity.png)
 
-These scenes are running on the PC's own solver, so the timings in them are not the PS3's.
+These scenes are running on the PC's own solver, so the timings in them are not the PS3's. They are in
+[`scenes`](scenes): get the files, press Open in the designer, pick one, and press Run.
+
+## Launch things
+
+In the Rigid bodies tab, choose Launch (or press L) and drag from a box or circle. The arrow shows where
+it will go and how fast when you press Run; a longer arrow is faster. Click a body to stop it again. To
+launch several together, select them first with Select.
+
+![A ball with an arrow that points at a pyramid of boxes](docs/images/launch.png)
 
 ## Speed
 
@@ -110,5 +119,6 @@ The second command runs the same scenes on the PS3 and on the PC, compares the r
 | `src/Ps3ps.StandIn` | the solvers in C#, the cluster, and the comparison |
 | `src/Ps3ps.Protocol` | scenes and the network protocol |
 | `ps3/source`, `ps3/spu` | the PS3 app: PPU side and SPU side |
+| `scenes` | example scenes |
 | `docs/PROTOCOL.md` | the protocol and the physics that solvers must agree on |
 | `tests` | tests for the PC side |

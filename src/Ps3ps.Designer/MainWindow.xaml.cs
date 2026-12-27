@@ -50,6 +50,7 @@ public partial class MainWindow : Window
         (Tool.Circle, Key.C, WithBodies, "Drag from the centre of a circle to its edge"),
         (Tool.Wall, Key.W, WithBodies, "Drag a line to make a fixed wall or ramp"),
         (Tool.Pyramid, Key.T, [SceneKind.Rigid], "Drag along the base of a pyramid of blocks"),
+        (Tool.Launch, Key.L, [SceneKind.Rigid], "Drag from a body to give it a starting speed; click it to stop it"),
         (Tool.Erase, Key.E, Everywhere, "Drag to remove what you touch"),
     ];
 
@@ -454,7 +455,7 @@ public partial class MainWindow : Window
         void Show(UIElement field, params Tool[] tools) =>
             field.Visibility = tools.Contains(tool) ? Visibility.Visible : Visibility.Collapsed;
         ToolHeading.Text = $"{tool} tool";
-        ToolPanel.Visibility = tool is Tool.Select or Tool.Fill ? Visibility.Collapsed : Visibility.Visible;
+        ToolPanel.Visibility = tool is Tool.Select or Tool.Fill or Tool.Launch ? Visibility.Collapsed : Visibility.Visible;
         Show(MassField, Tool.Particle, Tool.Brush, Tool.Disk);
         Show(RadiusField, Tool.Brush, Tool.Erase);
         Show(BrushCountField, Tool.Brush);
@@ -579,6 +580,7 @@ public partial class MainWindow : Window
     {
         if (state == State.Starting || !ConfirmDiscard()) return;
         if (state != State.Design) await ToggleRun();
+        Canvas.CancelDrag();
         tab.FilePath = null;
         options.Settings = new();
         options.World = new();
