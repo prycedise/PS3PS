@@ -42,7 +42,7 @@ This runs on the PC and on the PS3. A PS3 needs the package from release 1.2.0 o
 
 ## No limits
 
-A scene normally holds at most 32768 particles or 4096 bodies. Tick **No limits**, to the right of the
+A scene normally holds at most 32768 particles or 4096 bodies, and one machine runs at most 8192 particles. Tick **No limits**, to the right of the
 tabs, and it takes as many as fit in the PC's memory. Nothing keeps it fast: gravity takes four times as
 long for twice the particles, while liquid and rigid bodies take roughly twice as long.
 
@@ -88,6 +88,20 @@ These are times per step for gravity, with a Core i5-11400F using six threads, a
 | 8192 | 6.7–7.3 ms | 6.3 ms | about 143 → 159 |
 | 16384 | 27.7 ms | 20.8 ms | 36 → 48 |
 | 32768 | 108 ms | 76 ms | 9 → 13 |
+
+Rigid bodies and liquid, measured the same way, with the PS3 made to take part:
+
+| Scene | PC alone | PC and PS3 |
+|---|---|---|
+| Liquid, 8160 particles | 10.2 ms | 8.2 ms |
+| Liquid, 16360 particles | 20.0 ms | 16.0 ms |
+| Liquid, 32760 particles | 38.7 ms | 31.5 ms |
+| Liquid with solids and jellies, 5735 particles | 8.4 ms | 8.4 ms |
+| Heap of 1000 bodies | 1.0 ms | 2.5 ms |
+| Heap of 6000 bodies | 5.8 ms | 7.4 ms |
+
+So one PS3 speeds up liquid by about a quarter, and does not help with rigid bodies: a heap of 20000 ran at
+44 frames per second with or without it.
 
 Sending the positions around takes time too, so in small scenes the PS3 would only slow things
 down. The cluster keeps checking whether each machine helps, and leaves out those that do not.
