@@ -10,7 +10,7 @@
 
 extern const u8 spu_program[]; /* spu_program.S */
 
-#define SPU_TIMEOUT_S   5
+#define SPU_TIMEOUT_S   30  /* one SPU alone takes about 22 for the most gravity there can be */
 
 job_t spu_jobs[MAX_WORKERS] CACHE_ALIGNED;
 static volatile job_done_t done[MAX_WORKERS];

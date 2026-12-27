@@ -35,4 +35,10 @@ void liquid_pointer(int down, float x, float y);
 /* Advances one frame and writes x, y pairs. Returns 0 if the SPUs stopped answering. */
 int liquid_frame_compute(solver_frame *frame, float *positions);
 
+/* As a node of a cluster: after liquid_load with only the particles of the groups, goes one step
+ * on with these: x, y, vx, vy for each, first the liquid and then the groups. Writes the first
+ * \wanted\ of the liquid and all of the groups to result. held is what the mouse holds, counted from
+ * the first particle of the groups, or -1. Returns 0 if the SPUs stopped answering. */
+int liquid_node_step(u32 count, u32 liquid, u32 wanted, const float *state, s32 held, int down, float x, float y, float *result);
+
 #endif

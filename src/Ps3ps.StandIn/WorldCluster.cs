@@ -40,6 +40,7 @@ public abstract class WorldCluster : ISimulation
     private readonly CountdownEvent waiting = new(1);
     private readonly long[] frameTicks = new long[Wire.MaxWorkers];
     private readonly Action<string> log;
+    private readonly bool evenly;
     private volatile bool stopping;
     private uint step;
     private int sinceCut = StepsBetweenCuts, settling;
@@ -61,11 +62,12 @@ public abstract class WorldCluster : ISimulation
     /// </summary>
     private protected virtual int SettlingSteps => 0;
 
-    private protected WorldCluster(World world, int items, int stride, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll)
+    private protected WorldCluster(World world, int items, int stride, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll, bool evenly)
     {
         World = world;
         settings = world.Settings;
         this.log = log ?? (_ => { });
+        this.evenly = evenly;
         (Items, Stride) = (items, stride);
         (State, After) = (new float[items * stride], new float[items * stride]);
         members.Add(new(0, null, new LocalRegion(world.Kind, workers, items), RegionLimits.None));
@@ -87,14 +89,15 @@ public abstract class WorldCluster : ISimulation
             members.Add(member);
             member.Thread.Start();
         }
-        if (!useAll) trials = new(members.Count - 1);
+        if (!useAll && !evenly) trials = new(members.Count - 1);
         UncutWorld();
     }
 
     /// <summary>Shares a world with nodes, which stay the caller's, who should dispose of them after this.</summary>
     /// <param name="useAll">Always use every node, even if it only slows things down.</param>
-    public static WorldCluster Create(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log = null, bool useAll = false) =>
-        world.Kind == WorldKind.Rigid ? new RigidCluster(world, workers, nodes, log, useAll) : new LiquidCluster(world, workers, nodes, log, useAll);
+    /// <param name="evenly">Give all machines the same, for checking what they do with it.</param>
+    public static WorldCluster Create(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log = null, bool useAll = false, bool evenly = false) =>
+        world.Kind == WorldKind.Rigid ? new RigidCluster(world, workers, nodes, log, useAll, evenly) : new LiquidCluster(world, workers, nodes, log, useAll, evenly);
 
     public override string ToString() => $"{Items} {(World.Kind == WorldKind.Rigid ? "bodies" : "particles")}, {members.Count} machines";
 
@@ -238,7 +241,7 @@ public abstract class WorldCluster : ISimulation
         step++;
         if (failed.Length > 0 || settling > 0) return;
 
-        Rebalance();
+        if (!evenly) Rebalance();
         var changed = trials?.Record(Stopwatch.GetTimestamp() - began) ?? -1;
         if (changed < 0) return;
         var node = members[changed + 1].Node!;

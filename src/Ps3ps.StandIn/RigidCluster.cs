@@ -42,8 +42,8 @@ internal sealed class RigidCluster : WorldCluster
 
     private protected override int SettlingSteps => 8;
 
-    public RigidCluster(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll)
-        : base(world, world.Bodies.Length, RegionStep.BodyFloats, workers, nodes, log, useAll)
+    public RigidCluster(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll, bool evenly)
+        : base(world, world.Bodies.Length, RegionStep.BodyFloats, workers, nodes, log, useAll, evenly)
     {
         bodies = world.Bodies;
         dt = world.Settings.TimeStep;

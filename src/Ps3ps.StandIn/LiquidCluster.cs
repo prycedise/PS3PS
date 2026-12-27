@@ -40,8 +40,8 @@ internal sealed class LiquidCluster : WorldCluster
     private readonly Dictionary<Member, Part> partOf = [];
     private int held = -1;                          // a particle
 
-    public LiquidCluster(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll)
-        : base(world, world.Particles.Length, RegionStep.ParticleFloats, workers, nodes, log, useAll)
+    public LiquidCluster(World world, int workers, IEnumerable<NodeClient> nodes, Action<string>? log, bool useAll, bool evenly)
+        : base(world, world.Particles.Length, RegionStep.ParticleFloats, workers, nodes, log, useAll, evenly)
     {
         groups = world.Groups;
         liquid = groups.Length > 0 ? groups[0].First : Items;

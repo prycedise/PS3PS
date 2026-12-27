@@ -9,7 +9,7 @@ public static class Comparison
     private const int Steps = 20;
     private const float Tolerance = 0.02f; // in scenes 200 units across; only rounding should differ
 
-    public static readonly string[] Parts = ["gravity", "rigid", "liquid", "bodies", "cluster"];
+    public static readonly string[] Parts = ["gravity", "rigid", "liquid", "bodies", "cluster", "worlds"];
 
     /// <summary>Returns whether everything matched. Checks one of the <see cref="Parts"/>, or all of them.</summary>
     public static async Task<bool> RunAsync(string host, int port, TextWriter output, int limit = int.MaxValue, string? only = null)
@@ -31,11 +31,10 @@ public static class Comparison
             if (Wanted("rigid") && client.Info.Supports(WorldKind.Rigid)) good &= await CompareRigid(client, signals, output, limit);
             if (Wanted("liquid") && client.Info.Supports(WorldKind.Liquid)) good &= await CompareLiquids(client, signals, output, most);
             if (Wanted("bodies") && client.Info.MovesBodiesInLiquid) good &= await CompareBodies(client, signals, output, most);
+            client.Dispose(); // a solver serves one client at a time
             if (Wanted("cluster") && client.Info.IsNode)
-            {
-                client.Dispose(); // a solver serves one client at a time
-                good &= await CompareAsNode($"{host}:{port}", output, Math.Min(limit, client.Info.ParticlesAsNode));
-            }
+                good &= await CompareAsNode($"{host}:{port}", output, Math.Min(Math.Min(limit, Wire.ParticleLimit), client.Info.ParticlesAsNode));
+            if (Wanted("worlds") && client.Info.IsRegionNode) good &= await CompareWorlds($"{host}:{port}", output, limit);
             output.WriteLine(good ? "All results match." : "Some results do not match.");
             return good;
         }
@@ -53,6 +52,7 @@ public static class Comparison
         var good = true;
         var cases = new List<(int Count, int Workers)> { (1, 6), (2, 1), (33, 6), (Math.Min(1000, most), 6) };
         for (var w = 1; w <= client.Info.Workers; w++) cases.Add((most, w));
+        if (client.Info.GravityParticles > most) cases.Add((Math.Min(client.Info.GravityParticles, 2 * most), 6)); // more than fits at once
 
         foreach (var (count, workers) in cases)
         {
@@ -67,9 +67,9 @@ public static class Comparison
             output.WriteLine($"{count,9} {frame.Workers,7} {error,13:0.000000} {frame.ComputeUs / 1000.0 / Steps,11:0.000} {speed,16:0.00}{(ok ? "" : "   WRONG")}");
         }
 
-        if (client.Info.MaxParticles < Wire.ParticleLimit)
+        if (client.Info.GravityParticles < Wire.MostParticles)
         {
-            await client.LoadAsync(RandomScene(client.Info.MaxParticles + 1, 0));
+            await client.LoadAsync(RandomScene(client.Info.GravityParticles + 1, 0));
             var refused = signals.TryTake(out var answer, TimeSpan.FromSeconds(5)) && !lost();
             output.WriteLine(refused ? $"Too many particles: refused correctly (\"{answer}\")" : $"Too many particles: NOT refused correctly ({answer})");
             good &= refused;
@@ -396,6 +396,121 @@ public static class Comparison
             if (cluster.Machines != 2) break;
         }
         return good;
+    }
+
+    /// <summary>
+    /// Runs worlds of which the other solver has half, to see that they behave as on this PC alone. Then
+    /// lets the shares settle, to see whether two machines are faster than one.
+    /// </summary>
+    private static async Task<bool> CompareWorlds(string address, TextWriter output, int limit)
+    {
+        const int Checked = 90, Settling = 60, Measured = 30;
+        output.WriteLine();
+        output.WriteLine($"{"shared world",-14} {"items",6} {"height",7} {"here",7} {"fastest",8} {"here",7}   {"ms per step",11} {"exchange",8} {"here",7} {"its share",9}");
+        using var node = await NodeClient.ConnectAsync(address, TimeSpan.FromSeconds(5));
+        var workers = Math.Min(Wire.MaxWorkers, Environment.ProcessorCount);
+        var good = true;
+        var worlds = new List<(string, World)> { ("soft bodies", Splash(Math.Min(6000, limit))) };
+        foreach (var count in new[] { 1000, 3000, 6000 }.Select(n => Math.Min(n, limit)).Distinct()) worlds.Add(("heap", WideHeap(count)));
+        foreach (var count in new[] { 8192, 16384, 32768 }.Select(n => Math.Min(n, limit)).Distinct()) worlds.Add(("liquid", WidePool(count)));
+        foreach (var (name, world) in worlds)
+        {
+            Frame theirs = new(), ours = new();
+            ISimulation alone = world.Kind == WorldKind.Rigid ? new RigidSolver(world, workers) : new LiquidSolver(world, workers);
+            double here = 0, there = 0, exchange = 0;
+            var share = 0.0;
+            bool ok;
+            (float Height, float Fastest) a, b;
+            using (alone)
+            {
+                using (var cluster = WorldCluster.Create(world, workers, [node], output.WriteLine, evenly: true))
+                {
+                    a = Watch(cluster, theirs);
+                    b = Watch(alone, ours);
+                    ok = cluster.Machines == 2 && MathF.Abs(a.Height - b.Height) <= 0.03f * b.Height && a.Fastest <= 1.5f * b.Fastest + 1;
+                }
+                if (ok)
+                {
+                    using var cluster = WorldCluster.Create(world, workers, [node], output.WriteLine, useAll: true);
+                    for (var i = 0; i < Settling + Measured; i++)
+                    {
+                        cluster.ComputeFrame(theirs);
+                        if (i >= Settling) (there, exchange) = (there + theirs.ComputeUs / 1000.0 / Measured, exchange + theirs.ForceUs / 1000.0 / Measured);
+                    }
+                    for (var i = 0; i < Measured; i++)
+                    {
+                        alone.ComputeFrame(ours);
+                        here += ours.ComputeUs / 1000.0 / Measured;
+                    }
+                    share = cluster.Machines == 2 ? cluster.Shares[1] : 0;
+                    ok = cluster.Machines == 2;
+                }
+            }
+            good &= ok;
+            output.WriteLine($"{name,-14} {theirs.Count,6} {a.Height,7:0.000} {b.Height,7:0.000} {a.Fastest,8:0.0} {b.Fastest,7:0.0}   {there,11:0.000} {exchange,8:0.000} {here,7:0.000} {share,9:P0}{(ok ? "" : "   WRONG")}");
+            if (!node.Connected) break;
+        }
+        return good;
+
+        // The average height at the end, and how fast the fastest thing is then.
+        static (float, float) Watch(ISimulation solver, Frame frame)
+        {
+            float[] before = [];
+            for (var i = 0; i < Checked; i++)
+            {
+                if (i == Checked - 1) before = [.. frame.Positions];
+                solver.ComputeFrame(frame);
+            }
+            float height = 0, fastest = 0;
+            for (var i = 0; i < frame.Count; i++)
+            {
+                var at = i * frame.Stride;
+                height += frame.Positions[at + 1] / frame.Count;
+                fastest = MathF.Max(fastest, 60 * MathF.Max(MathF.Abs(frame.Positions[at] - before[at]), MathF.Abs(frame.Positions[at + 1] - before[at + 1])));
+            }
+            return (height, float.IsFinite(height) ? fastest : float.PositiveInfinity);
+        }
+
+        static Body Fixed(float x, float y, float halfWidth, float halfHeight) => new(x, y, 0, halfWidth, halfHeight, 0, 0, 0, 0, 0.6f, 0);
+        static Body[] Trough(float half, float height) =>
+            [Fixed(0, -1, half + 2, 1), Fixed(-half - 1, height, 1, height), Fixed(half + 1, height, 1, height)];
+
+        static World WideHeap(int count)
+        {
+            const int Rows = 20;
+            var random = new Random(1);
+            var half = (count / Rows + 1) * 0.55f;
+            var bodies = Trough(half, 20).ToList();
+            for (var i = 0; bodies.Count < count; i++)
+            {
+                bodies.Add(new((i / Rows + 0.5f) * 1.1f - half, 0.6f + i % Rows * 1.1f, random.NextSingle(), 0.45f, i % 3 == 0 ? 0 : 0.4f,
+                    0, 0, 0, 1, 0.6f, 0));
+            }
+            return new(WorldKind.Rigid, new() { TargetFps = 0 }, [.. bodies], []);
+        }
+
+        static Particle[] Water(int columns, int rows, float half) => [.. from c in Enumerable.Range(0, columns) from r in Enumerable.Range(0, rows)
+            select new Particle((c + 0.5f + 0.1f * MathF.Sin(r * 7 + c)) * 0.12f - half, (r + 0.5f) * 0.12f, 0, 0, 1)];
+
+        static World WidePool(int count)
+        {
+            var columns = Math.Max(1, count / 40);
+            var half = columns * 0.08f; // there is room to flow
+            return new(WorldKind.Liquid, new() { TargetFps = 0 }, Trough(half, 5), Water(columns, 40, half));
+        }
+
+        static World Splash(int count)
+        {
+            var columns = Math.Max(20, count / 25);
+            var half = columns * 0.06f;
+            var bodies = Trough(half, 5).ToList();
+            for (var i = 0; i * 2 < 2 * half - 3; i++)
+            {
+                var x = i * 2 - half + 1.5f;
+                bodies.Add(new(x, 4, i, 0.6f, i % 3 == 0 ? 0 : 0.45f, 0, 0, 0, i % 2 == 0 ? 1 : 0.5f, 0.5f, 0, i % 2 == 0 ? Material.Soft : Material.Solid));
+            }
+            return BodyParticles.MakeWorld(new() { TargetFps = 0 }, [.. bodies], Water(columns, 20, half));
+        }
     }
 
     /// <summary>A block of liquid about to fall on some obstacles.</summary>

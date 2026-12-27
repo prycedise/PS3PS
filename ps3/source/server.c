@@ -26,13 +26,14 @@
 
 #define MAGIC           0x50533350 /* "PS3P" */
 #define VERSION         1
-#define MAX_PAYLOAD     (1 << 20)
+#define MAX_PAYLOAD     (sizeof(scene_t) + (MAX_GRAVITY_PARTICLES + CHUNK) * 24) /* a LOAD, the longest, or a little too long */
 #define NO_DELAY        1          /* TCP_NODELAY, which PSL1GHT does not define */
 #define POLL_MS         100        /* how often a wait looks at app_quitting */
 
 enum { HELLO = 1, WELCOME, LOAD, RUN, PAUSE, FRAME, ERROR, LOAD_WORLD, POINTER,
-	NODE_LOAD, ACCELERATE, ACCELERATIONS };
-enum { CLUSTER_NODE = 0, RIGID = 1, LIQUID = 2, GROUPS = 3 }; /* bits of welcome_t.kinds; RIGID and LIQUID also world_t.kind */
+	NODE_LOAD, ACCELERATE, ACCELERATIONS, NODE_LIMITS, NODE_WORLD, NODE_STEP, NODE_STATE };
+/* Bits of welcome_t.kinds; RIGID and LIQUID also world_t.kind */
+enum { GRAVITY_NODE = 0, RIGID = 1, LIQUID = 2, GROUPS = 3, WORLD_NODE = 4, MORE_GRAVITY = 5 };
 
 typedef struct {
 	u32 magic;
@@ -82,6 +83,27 @@ typedef struct {
 } accelerate_t;
 
 typedef struct {
+	u32 particles, obstacles, bodies, groups, group_size, group_places, ropes, reserved;
+} node_limits_t;
+
+typedef struct {
+	u32 sequence, count;
+	u32 liquid, liquid_wanted;
+	u32 changes;
+	s32 held;
+	float held_x, held_y, impulse_x, impulse_y;
+	u32 pointer_down;
+	float pointer_x, pointer_y;
+	u32 reserved[3];
+} node_step_t;
+
+typedef struct {
+	u32 sequence, count, compute_us;
+	float impulse_x, impulse_y;
+	u32 reserved[3];
+} node_state_t;
+
+typedef struct {
 	u32 step;
 	float time;
 	u32 count, workers;
@@ -91,16 +113,17 @@ typedef struct {
 } frame_t;
 
 _Static_assert(sizeof(header_t) == 16 && sizeof(welcome_t) == 48, "layout");
-_Static_assert(RIGID_MAX_BODIES * 4 <= MAX_PARTICLES * 2, "out.positions is too small");
+_Static_assert(RIGID_MAX_BODIES * 4 <= MAX_GRAVITY_PARTICLES * 2, "out.positions is too small");
 _Static_assert(sizeof(scene_t) == 32 && sizeof(frame_t) == 64, "layout");
 _Static_assert(sizeof(world_t) == 64 && sizeof(body_t) == 48 && sizeof(pointer_t) == 16, "layout");
 _Static_assert(sizeof(liquid_group) == 32, "layout");
+_Static_assert(sizeof(node_limits_t) == 32 && sizeof(node_step_t) == 64 && sizeof(node_state_t) == 32, "layout");
 
 static u8 payload[MAX_PAYLOAD] __attribute__((aligned(128)));
 static struct {
 	header_t header;
 	frame_t frame;
-	float positions[MAX_PARTICLES * 2];
+	float positions[MAX_GRAVITY_PARTICLES * 2];
 } out __attribute__((aligned(128)));
 
 static int listener = -1, client = -1;
@@ -109,6 +132,8 @@ static int listener = -1, client = -1;
 static int loaded, running;
 static u32 kind;    /* RIGID or LIQUID, or 0 for gravity */
 static u32 node_count; /* particles of the cluster that we are part of, or 0 */
+static u32 node_kind;  /* RIGID or LIQUID if we are part of a cluster that shares a world, or 0 */
+static u32 node_items; /* bodies that there is room for, or particles of groups */
 static int ready;   /* a frame is computed but not sent */
 static u32 run_id, frames_left, item_count, worker_count;
 static float time_step;
@@ -204,9 +229,9 @@ static const char *scene_problem(const scene_t *s, const float *values)
 	u32 i;
 
 	if (s->count == 0) return "The scene has no particles.";
-	if (s->count > MAX_PARTICLES) {
+	if (s->count > MAX_GRAVITY_PARTICLES) {
 		snprintf(text, sizeof(text), "The scene has %u particles; this solver accepts at most %u.",
-			s->count, MAX_PARTICLES);
+			s->count, MAX_GRAVITY_PARTICLES);
 		return text;
 	}
 	if (!isfinite(s->gravity)) return "Gravity must be a finite number.";
@@ -262,14 +287,14 @@ static const char *groups_problem(const world_t *w, const liquid_group *groups)
 	return NULL;
 }
 
-static const char *world_problem(const world_t *w, const body_t *bodies, const float *particles)
+static const char *world_problem(const world_t *w, const body_t *bodies, const float *particles, int as_node)
 {
 	static char text[100];
 	const u32 most = w->kind == RIGID ? RIGID_MAX_BODIES : MAX_OBSTACLES;
 	u32 i;
 
 	if (w->kind != LIQUID && w->kind != RIGID) return "This solver does not know this kind of world.";
-	if (w->kind == LIQUID && w->particle_count == 0) return "There is nothing to move: add liquid or a body that is not fixed.";
+	if (w->kind == LIQUID && w->particle_count == 0 && !as_node) return "There is nothing to move: add liquid or a body that is not fixed.";
 	if (w->kind == RIGID && w->particle_count > 0) return "A rigid body world cannot have particles.";
 	if (w->kind == RIGID && w->body_count == 0) return "There are no bodies.";
 	if (w->body_count > most) {
@@ -307,7 +332,6 @@ static const char *world_problem(const world_t *w, const body_t *bodies, const f
 
 static void begin_run(const header_t *header, u32 count, u32 workers, float dt, u32 target_fps)
 {
-	node_count = 0;
 	run_id = header->run;
 	item_count = count;
 	worker_count = workers;
@@ -319,6 +343,12 @@ static void begin_run(const header_t *header, u32 count, u32 workers, float dt, 
 	app_status.workers = workers;
 }
 
+static void unload(void)
+{
+	running = loaded = ready = 0;
+	node_count = node_kind = 0;
+}
+
 /* Both of these return 0 if the connection must be closed. */
 static int load_scene(const header_t *header)
 {
@@ -327,7 +357,7 @@ static int load_scene(const header_t *header)
 	const char *problem;
 	gravity_settings settings;
 
-	running = loaded = ready = 0;
+	unload();
 	app_status.state = "Connected";
 	if (header->length < sizeof(scene_t) || scene->count > MAX_PAYLOAD / 24 ||
 	    header->length != sizeof(scene_t) + scene->count * 24) {
@@ -352,7 +382,8 @@ static int load_scene(const header_t *header)
 	return 1;
 }
 
-static int load_world(const header_t *header)
+/* As a node, the world only has what comes with every step: see docs/PROTOCOL.md. */
+static int load_world(const header_t *header, int as_node)
 {
 	static liquid_body fixed[MAX_OBSTACLES];
 	const world_t *world = (const world_t *)payload;
@@ -363,25 +394,35 @@ static int load_world(const header_t *header)
 	liquid_settings settings;
 	u32 i;
 
-	running = loaded = ready = 0;
-	app_status.state = "Connected";
+	unload();
+	if (!as_node) app_status.state = "Connected";
 	if (header->length < sizeof(world_t) || world->body_count > MAX_PAYLOAD / sizeof(body_t) ||
 	    world->particle_count > MAX_PAYLOAD / 16 || world->group_count > MAX_PAYLOAD / sizeof(liquid_group) ||
 	    header->length != sizeof(world_t) + world->body_count * sizeof(body_t) + world->particle_count * 16 +
 	        world->group_count * sizeof(liquid_group)) {
-		send_error(client, "Malformed LOAD_WORLD message.");
+		send_error(client, "Malformed %s message.", as_node ? "NODE_WORLD" : "LOAD_WORLD");
 		return 0;
 	}
 	particles = (const float *)(bodies + world->body_count);
 	groups = (const liquid_group *)(particles + world->particle_count * 4);
-	problem = world_problem(world, bodies, particles);
+	problem = world_problem(world, bodies, particles, as_node);
 	if (!problem) problem = groups_problem(world, groups);
-	if (problem) return send_error(client, "%s", problem);
+	if (!problem && as_node && (world->group_count ? groups[0].first != 0 : world->particle_count != 0))
+		problem = "A node gets the liquid with every step.";
+	if (problem) return send_error(client, "%s", problem) && !as_node;
+	if (as_node) {
+		app_status.state = "Part of a cluster";
+		node_items = world->kind == RIGID ? world->body_count : world->particle_count;
+	}
 
 	if (world->kind == RIGID) {
 		const rigid_settings rigid = { world->gravity, world->dt, world->steps_per_frame, world->substeps,
 			world->workers ? world->workers : MAX_WORKERS };
 		rigid_load(&rigid, world->body_count, bodies);
+		if (as_node) {
+			node_kind = RIGID;
+			return 1;
+		}
 		kind = RIGID;
 		begin_run(header, world->body_count, rigid.workers, world->dt, world->target_fps);
 		return 1;
@@ -406,6 +447,10 @@ static int load_world(const header_t *header)
 		send_error(client, "The SPUs stopped answering. Restart the PS3 app.");
 		return 0;
 	}
+	if (as_node) {
+		node_kind = LIQUID;
+		return 1;
+	}
 	kind = LIQUID;
 	begin_run(header, world->particle_count, settings.workers, world->dt, world->target_fps);
 	return 1;
@@ -416,9 +461,8 @@ static int load_node(const header_t *header)
 {
 	const node_load_t *load = (const node_load_t *)payload;
 
-	running = loaded = ready = 0;
-	node_count = 0;
-	if (header->length < sizeof(node_load_t) || load->count == 0 || load->count > MAX_NODE_PARTICLES ||
+	unload();
+	if (header->length < sizeof(node_load_t) || load->count == 0 || load->count > MAX_GRAVITY_PARTICLES ||
 	    load->count % CHUNK || header->length != sizeof(node_load_t) + load->count * 4) {
 		send_error(client, "Malformed NODE_LOAD message, or too many particles for this node.");
 		return 0;
@@ -467,6 +511,80 @@ static int accelerate(const header_t *header)
 	return send_all(client, &start, sizeof(start)) && send_all(client, ax, size) && send_all(client, ay, size);
 }
 
+static int is_finite(const float *values, u32 count)
+{
+	u32 i;
+	for (i = 0; i < count; i++) if (!isfinite(values[i])) return 0;
+	return 1;
+}
+
+static int node_step(const header_t *header)
+{
+	static float result[MAX_PARTICLES * 4] CACHE_ALIGNED;
+	const node_step_t *const step = (const node_step_t *)payload;
+	const rigid_body *const changes = (const rigid_body *)(step + 1);
+	const u32 floats = node_kind == RIGID ? 8 : 4;
+	const float *state;
+	struct {
+		header_t header;
+		node_state_t answer;
+	} start __attribute__((aligned(16)));
+	const u64 began = __gettime();
+	const void *first = result, *second = result; /* what the answer is made of */
+	u32 i, first_size, second_size = 0;
+	int ok;
+
+	memset(&start, 0, sizeof(start));
+	if (node_kind == 0 || header->length < sizeof(node_step_t) || step->count > MAX_PARTICLES || step->changes > RIGID_MAX_BODIES * 2 ||
+	    header->length != sizeof(node_step_t) + step->changes * sizeof(rigid_body) + step->count * floats * 4)
+		goto malformed;
+	state = (const float *)(changes + step->changes);
+	if (!is_finite(state, step->count * floats) || !is_finite(&step->held_x, 4) || !is_finite(&step->pointer_x, 2)) goto malformed;
+
+	if (node_kind == RIGID) {
+		rigid_hold hold = { step->held < 0 ? RIGID_NOBODY : (u32)step->held, step->held_x, step->held_y,
+			step->impulse_x, step->impulse_y, step->pointer_x, step->pointer_y };
+		if (step->count > node_items || step->held >= (s32)step->count) goto malformed;
+		for (i = 0; i < step->changes; i++) {
+			u32 slot;
+			memcpy(&slot, &changes[i].reserved, sizeof(slot));
+			if (slot >= node_items || !is_finite(&changes[i].x, 11)) goto malformed;
+			rigid_replace(slot, &changes[i]);
+		}
+		ok = rigid_node_step(step->count, state, &hold, &first, &second);
+		start.answer.count = step->count;
+		start.answer.impulse_x = hold.impulse_x;
+		start.answer.impulse_y = hold.impulse_y;
+		first_size = second_size = step->count * 16;
+	} else {
+		if (step->liquid_wanted > step->liquid || step->liquid > step->count || step->count - step->liquid != node_items ||
+		    step->held >= (s32)node_items || step->changes || step->count == 0)
+			goto malformed;
+		ok = liquid_node_step(step->count, step->liquid, step->liquid_wanted, state, step->held,
+			step->pointer_down != 0, step->pointer_x, step->pointer_y, result);
+		start.answer.count = step->liquid_wanted + node_items;
+		first_size = start.answer.count * 16;
+	}
+	if (!ok) {
+		send_error(client, "The SPUs stopped answering. Restart the PS3 app.");
+		return 0;
+	}
+	start.header.magic = MAGIC;
+	start.header.version = VERSION;
+	start.header.type = NODE_STATE;
+	start.header.length = sizeof(node_state_t) + first_size + second_size;
+	start.answer.sequence = step->sequence;
+	start.answer.compute_us = (__gettime() - began) * 1000000 / sysGetTimebaseFrequency();
+	app_status.compute_us = start.answer.compute_us;
+	app_status.particles = step->count;
+	app_status.workers = MAX_WORKERS;
+	app_status.frames++;
+	return send_all(client, &start, sizeof(start)) && send_all(client, first, first_size) && send_all(client, second, second_size);
+malformed:
+	send_error(client, "Malformed NODE_STEP message.");
+	return 0;
+}
+
 static int handle_message(void)
 {
 	header_t header;
@@ -481,14 +599,22 @@ static int handle_message(void)
 	switch (header.type) {
 	case HELLO: {
 		welcome_t welcome = { MAX_PARTICLES, MAX_WORKERS,
-			MAX_NODE_PARTICLES / CHUNK, 1 << CLUSTER_NODE | 1 << RIGID | 1 << LIQUID | 1 << GROUPS,
+			MAX_GRAVITY_PARTICLES / CHUNK, 1 << GRAVITY_NODE | 1 << RIGID | 1 << LIQUID | 1 << GROUPS | 1 << WORLD_NODE | 1 << MORE_GRAVITY,
 			MAX_OBSTACLES, RIGID_MAX_BODIES, "PS3" };
 		return send_message(client, WELCOME, &welcome, sizeof(welcome));
 	}
 	case LOAD:
 		return load_scene(&header);
 	case LOAD_WORLD:
-		return load_world(&header);
+		return load_world(&header, 0);
+	case NODE_LIMITS: {
+		const node_limits_t limits = { MAX_PARTICLES, MAX_OBSTACLES, RIGID_MAX_BODIES, MAX_GROUPS, MAX_GROUP, MAX_BODY_PLACES, MAX_ROPES, 0 };
+		return send_message(client, NODE_LIMITS, &limits, sizeof(limits));
+	}
+	case NODE_WORLD:
+		return load_world(&header, 1);
+	case NODE_STEP:
+		return node_step(&header);
 	case NODE_LOAD:
 		return load_node(&header);
 	case ACCELERATE:
@@ -603,8 +729,7 @@ static void serve(void)
 {
 	const u64 frequency = sysGetTimebaseFrequency();
 
-	loaded = running = ready = 0;
-	node_count = 0;
+	unload();
 	while (!app_quitting) {
 		struct pollfd p[2] = { { client, POLLIN, 0 }, { listener, POLLIN, 0 } };
 		int wait_ms = POLL_MS;

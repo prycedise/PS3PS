@@ -26,6 +26,10 @@ int bodies_hold(int last);
 /* Writes x, y pairs over those of the particles of bodies. */
 void bodies_positions(float *positions);
 
+/* As a node of a cluster: puts the particles of the bodies here, which come after so much liquid,
+ * and takes hold of one of them, or of none if held is negative. Call it after bodies_pointer. */
+void bodies_place(u32 liquid, const float *state, s32 held);
+
 extern u8 body_tags[MAX_PARTICLES];
 
 #endif

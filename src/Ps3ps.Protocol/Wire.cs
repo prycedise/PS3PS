@@ -28,8 +28,8 @@ public readonly record struct MessageHeader(MessageType Type, uint RunId, int Le
 
 /// <param name="Kinds">
 /// Bit n is set if the solver can run the <see cref="WorldKind"/> with value n; bit 0 if it can be
-/// a node of a cluster that shares gravity, bit 3 if bodies among liquid can move, and bit 4 if it can be a
-/// node of a cluster that shares worlds.
+/// a node of a cluster that shares gravity, bit 3 if bodies among liquid can move, bit 4 if it can be a
+/// node of a cluster that shares worlds, and bit 5 if it also takes MaxNodeParticles with gravity on its own.
 /// </param>
 /// <param name="MaxObstacles">The most bodies among liquid. 0 means the same as MaxBodies.</param>
 /// <param name="MaxNodeParticles">The most particles as a node of a cluster. 0 means the same as MaxParticles.</param>
@@ -38,6 +38,10 @@ public sealed record SolverInfo(
     int MaxNodeParticles = 0)
 {
     public int ParticlesAsNode => MaxNodeParticles > 0 ? MaxNodeParticles : MaxParticles;
+
+    /// <summary>The most particles in a gravity scene.</summary>
+    public int GravityParticles => (Kinds & 32) != 0 ? ParticlesAsNode : MaxParticles;
+
     public int BodiesIn(WorldKind kind) => kind == WorldKind.Liquid && MaxObstacles > 0 ? MaxObstacles : MaxBodies;
     public bool Supports(WorldKind kind) => (Kinds >> (int)kind & 1) != 0;
     public bool MovesBodiesInLiquid => (Kinds & 8) != 0;

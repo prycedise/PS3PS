@@ -196,7 +196,7 @@ public partial class MainWindow : Window
         try
         {
             var solver = await Connect();
-            var check = gravity ? design.ToScene().Validate(solver.Info.MaxParticles) : design.ToWorld().Validate(solver.Info);
+            var check = gravity ? design.ToScene().Validate(solver.Info.GravityParticles) : design.ToWorld().Validate(solver.Info);
             if (check is { } problem)
             {
                 SetState(State.Design);

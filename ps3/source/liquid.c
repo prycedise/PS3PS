@@ -34,6 +34,29 @@ static liquid_settings settings;
 static u32 count, padded, step;
 static int has_bodies, pointer_down;
 
+static void set_particles(u32 n, const float *particles)
+{
+	u32 k;
+
+	count = n;
+	padded = (n + CHUNK - 1) / CHUNK * CHUNK;
+	for (k = 0; k < padded; k++) {
+		const int real = k < n;
+		start_x[k] = real ? particles[k * 4] : 0;
+		start_y[k] = real ? particles[k * 4 + 1] : 0;
+		vx[k] = real ? particles[k * 4 + 2] : 0;
+		vy[k] = real ? particles[k * 4 + 3] : 0;
+		id[k] = k;
+	}
+	for (k = 0; k < settings.workers; k++) {
+		liquid_job_t *job = &spu_jobs[k].liquid;
+		job->count = padded;
+		job->particles = n;
+		job->from = slice_start(padded, k, settings.workers);
+		job->to = slice_start(padded, k + 1, settings.workers);
+	}
+}
+
 int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bodies, u32 n, const float *particles,
 	u32 group_count, const liquid_group *groups)
 {
@@ -44,20 +67,9 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 	int i, j;
 
 	settings = *s;
-	count = n;
-	padded = (n + CHUNK - 1) / CHUNK * CHUNK;
 	step = 0;
 	has_bodies = group_count > 0;
 	pointer_down = 0;
-
-	for (k = 0; k < padded; k++) {
-		const int real = k < n;
-		start_x[k] = real ? particles[k * 4] : 0;
-		start_y[k] = real ? particles[k * 4 + 1] : 0;
-		vx[k] = real ? particles[k * 4 + 2] : 0;
-		vy[k] = real ? particles[k * 4 + 3] : 0;
-		id[k] = k;
-	}
 	for (k = 0; k < body_count; k++) {
 		const liquid_body *b = &bodies[k];
 		liquid_obstacle_t *o = &obstacles[k];
@@ -91,11 +103,7 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 	for (k = 0; k < settings.workers; k++) {
 		liquid_job_t *job = &spu_jobs[k].liquid;
 		memset(job, 0, sizeof(*job));
-		job->count = padded;
-		job->particles = n;
 		job->workers = settings.workers;
-		job->from = slice_start(padded, k, settings.workers);
-		job->to = slice_start(padded, k + 1, settings.workers);
 		job->cells = ADDRESS(cells);
 		job->obstacles = ADDRESS(obstacles);
 		job->obstacle_count = body_count;
@@ -116,6 +124,7 @@ int liquid_load(const liquid_settings *s, u32 body_count, const liquid_body *bod
 		job->softness = 0.1f * gradients; /* keeps lone pairs from being flung apart */
 		job->viscosity = s->viscosity;
 	}
+	set_particles(n, particles);
 	bodies_load(s, body_count, bodies, group_count, groups, group_count ? groups[0].first : n, particles);
 	return spus_run(COMMAND_LIQUID_LOAD, settings.workers);
 }
@@ -200,6 +209,30 @@ static int substep(u64 *sorting)
 	if (!spus_run(COMMAND_LIQUID_VELOCITY, settings.workers)) return 0;
 	swap(&x, &start_x);
 	swap(&y, &start_y);
+	return 1;
+}
+
+int liquid_node_step(u32 n, u32 liquid, u32 wanted, const float *state, s32 held, int down, float px, float py, float *result)
+{
+	static float middle[MAX_PARTICLES * 2]; /* only those of bodies are used */
+	u64 sorting = 0;
+	u32 i;
+
+	set_particles(n, state);
+	liquid_pointer(down, px, py);
+	if (has_bodies) bodies_place(liquid, state + liquid * 4, held);
+	for (i = 0; i < settings.substeps && !app_quitting; i++)
+		if (!substep(&sorting)) return 0;
+	if (has_bodies) bodies_positions(middle);
+	for (i = 0; i < n; i++) {
+		const u32 from = id[i];
+		float *const to = &result[(from < wanted ? from : wanted + from - liquid) * 4];
+		if (from >= wanted && from < liquid) continue;
+		to[0] = from < liquid ? start_x[i] : middle[from * 2];
+		to[1] = from < liquid ? start_y[i] : middle[from * 2 + 1];
+		to[2] = vx[i];
+		to[3] = vy[i];
+	}
 	return 1;
 }
 

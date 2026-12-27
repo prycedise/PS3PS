@@ -328,6 +328,22 @@ int bodies_hold(int last)
 	return hold(STAGE_APPLY) && hold(STAGE_ROPES) && hold(final);
 }
 
+void bodies_place(u32 liquid, const float *from, s32 held)
+{
+	u32 i;
+
+	liquid_count = liquid;
+	for (i = 0; i < settings.workers; i++) spu_jobs[i].liquid.liquid = liquid;
+	for (i = 0; i < body_particles; i++) {
+		const u32 place = place_of[i] & 0xffff;
+		state[place].x = state[place].from_x = from[i * 4];
+		state[place].y = state[place].from_y = from[i * 4 + 1];
+		where[place] = liquid + i;
+	}
+	grabbed = held < 0 ? NOWHERE : place_of[held] & 0xffff;
+	was_down = pointer_down;
+}
+
 void bodies_positions(float *positions)
 {
 	u32 i;
