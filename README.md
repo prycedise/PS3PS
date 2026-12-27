@@ -13,6 +13,16 @@ No PS3? The designer has its own solver, so everything also runs on the PC alone
 Ready-made downloads for Windows and the PS3 are under
 [Releases](https://github.com/prycedise/PS3PS/releases). To build it yourself, read on.
 
+## Screenshots
+
+![A heavy ball smashing through a pyramid of boxes](docs/images/rigid-bodies.png)
+
+![A wave of liquid washing around a circle and a ramp](docs/images/liquid.png)
+
+![Two disks of orbiting particles about to collide](docs/images/gravity.png)
+
+These scenes are running on the PC's own solver, so the timings in them are not the PS3's.
+
 ## Speed
 
 Measured on a real console with six SPUs. A steady 60 frames per second leaves 16.7 ms per step.
