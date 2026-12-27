@@ -1,0 +1,716 @@
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Ps3ps.Protocol;
+
+namespace Ps3ps.Designer;
+
+public enum Tool { Select, Particle, Brush, Disk, Box, Circle, Wall, Pyramid, Fill, Erase }
+
+/// <summary>Which world point is in the middle, and how many device-independent pixels a unit takes.</summary>
+public readonly record struct View(double X, double Y, double Zoom);
+
+/// <summary>Draws the scene (or live playback of it) and turns mouse input into edits.</summary>
+public sealed class SceneCanvas : FrameworkElement
+{
+    private static readonly Brush Background = Frozen(new SolidColorBrush(Color.FromRgb(0x0B, 0x0E, 0x14)));
+    private static readonly Pen GridPen = FrozenPen(Color.FromRgb(0x18, 0x1E, 0x29), 1);
+    private static readonly Pen AxisPen = FrozenPen(Color.FromRgb(0x2B, 0x35, 0x46), 1);
+    private static readonly Pen ToolPen = FrozenPen(Color.FromRgb(0xE8, 0xEE, 0xF7), 1.5);
+    private static readonly Brush MarqueeFill = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0x6C, 0xB4, 0xFF)));
+
+    // Particle colours as light to add up, so dense regions glow. Light, heavy, selected.
+    private static readonly (int R, int G, int B) LightColour = (0x5A, 0x9C, 0xE8);
+    private static readonly (int R, int G, int B) HeavyColour = (0xFF, 0xC4, 0x66);
+    private static readonly (int R, int G, int B) SelectedColour = (0x5C, 0xF2, 0x9A);
+
+    // Bodies: fixed ones, selected ones, then a few colours to tell neighbours apart.
+    private static readonly Brush[] BodyFills =
+    [
+        .. new[] { 0x3A4557, 0x5CF29A, 0x5A9CE8, 0xE88A5A, 0xB48CF0, 0xE8C95A, 0x5AC8C0, 0xE86A8A }.Select(c =>
+            Frozen(new SolidColorBrush(Color.FromRgb((byte)(c >> 16), (byte)(c >> 8), (byte)c)))),
+    ];
+    private static readonly Pen BodyPen = FrozenPen(Color.FromRgb(0x0B, 0x0E, 0x14), 1);
+
+    private SceneDocument document = new();
+    private Options options = new();
+    private Tool tool = Tool.Select;
+
+    private double centreX, centreY, zoom = 1.5;
+
+    private float[]? playback;
+    private int playbackCount, playbackStride = 2;
+    private float[] earlier = [];       // the frame before, for the speed of the liquid
+    private float[] speeds = [];
+
+    private WriteableBitmap? bitmap;
+    private int[] pixels = [];
+    private double dpiScale = 1;
+    private bool pixelsStale = true;
+
+    private enum Drag { None, Pan, Place, Brush, Erase, Shape, Move, Marquee, Poke }
+    private Drag drag;
+    private Point dragStart, mouse;
+    private bool mouseInside;
+    private bool edited; // whether this drag has made its undo step yet
+
+    /// <summary>The tools add a particle too many, for example.</summary>
+    public event Action<string>? Message;
+
+    /// <summary>The mouse is used on a running world.</summary>
+    public event Action<PointerState>? Poked;
+
+    public SceneCanvas()
+    {
+        Focusable = true;
+        FocusVisualStyle = null;
+        ClipToBounds = true;
+        SizeChanged += (_, _) => Redraw();
+    }
+
+    private bool IsGravity => options.Kind == SceneKind.Gravity;
+
+    public void Attach(SceneDocument next, Options nextOptions)
+    {
+        CancelDrag();
+        document.Changed -= Redraw;
+        (document, options) = (next, nextOptions);
+        document.Changed += Redraw;
+        Redraw();
+    }
+
+    public View View
+    {
+        get => new(centreX, centreY, zoom);
+        set
+        {
+            (centreX, centreY, zoom) = (value.X, value.Y, value.Zoom);
+            Redraw();
+        }
+    }
+
+    public Tool Tool
+    {
+        get => tool;
+        set
+        {
+            CancelDrag();
+            tool = value;
+            Cursor = value == Tool.Select ? Cursors.Arrow : Cursors.Cross;
+            InvalidateVisual();
+        }
+    }
+
+    public bool IsPlaying => playback is not null;
+
+    /// <summary>Shows these positions instead of the design, which cannot be edited meanwhile.</summary>
+    public void ShowPlayback(float[] positions, int count, int stride = 2, double seconds = 0)
+    {
+        if (drag is not (Drag.None or Drag.Pan or Drag.Poke)) CancelDrag();
+        var starting = playback is null;
+        playback = positions;
+        playbackStride = stride;
+        playbackCount = Math.Min(count, options.Kind == SceneKind.Rigid ? document.Bodies.Count : document.Particles.Count);
+        if (options.Kind == SceneKind.Liquid) MeasureSpeeds(starting, seconds);
+        Redraw();
+    }
+
+    private void MeasureSpeeds(bool starting, double seconds)
+    {
+        var size = playbackCount * 2;
+        if (earlier.Length != size) (earlier, speeds, starting) = (new float[size], new float[playbackCount], true);
+        for (var i = 0; i < playbackCount; i++)
+        {
+            float dx = playback![i * 2] - earlier[i * 2], dy = playback[i * 2 + 1] - earlier[i * 2 + 1];
+            speeds[i] = starting || seconds <= 0 ? 0 : (float)(Math.Sqrt(dx * dx + dy * dy) / seconds);
+        }
+        Array.Copy(playback!, earlier, size);
+    }
+
+    public void ShowDesign()
+    {
+        playback = null;
+        if (drag == Drag.Poke) CancelDrag();
+        Redraw();
+    }
+
+    public void ZoomToFit()
+    {
+        var points = Enumerable.Range(0, ParticleCount).Select(PositionOf)
+            .Concat(Enumerable.Range(0, document.Bodies.Count).Select(BodyAt).SelectMany(b =>
+            {
+                var reach = b.IsCircle ? b.HalfWidth : 0;
+                var (sin, cos) = MathF.SinCos(b.Angle);
+                var x = reach + MathF.Abs(cos) * (b.HalfWidth - reach) + MathF.Abs(sin) * b.HalfHeight;
+                var y = reach + MathF.Abs(sin) * (b.HalfWidth - reach) + MathF.Abs(cos) * b.HalfHeight;
+                return new[] { (X: b.X - x, Y: b.Y - y), (X: b.X + x, Y: b.Y + y) };
+            }))
+            .Where(p => float.IsFinite(p.X) && float.IsFinite(p.Y)).ToArray();
+        var smallest = IsGravity ? 10 : 1;
+        if (points.Length == 0 || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            (centreX, centreY, zoom) = IsGravity ? (0, 0, 1.5) : (0, 5, 40);
+        }
+        else
+        {
+            double left = points.Min(p => p.X), right = points.Max(p => p.X);
+            double bottom = points.Min(p => p.Y), top = points.Max(p => p.Y);
+            (centreX, centreY) = ((left + right) / 2, (bottom + top) / 2);
+            zoom = ClampZoom(0.9 * Math.Min(ActualWidth / Math.Max(right - left, smallest), ActualHeight / Math.Max(top - bottom, smallest)));
+        }
+        Redraw();
+    }
+
+    private static double ClampZoom(double z) => Math.Clamp(z, 1e-4, 1e4);
+
+    private int ParticleCount => playback is null || options.Kind == SceneKind.Rigid ? document.Particles.Count : playbackCount;
+
+    private Body BodyAt(int i)
+    {
+        var b = document.Bodies[i];
+        if (playback is null || playbackStride != 4 || i >= playbackCount) return b;
+        return b with { X = playback[i * 4], Y = playback[i * 4 + 1], Angle = playback[i * 4 + 2] };
+    }
+
+    private (float X, float Y) PositionOf(int i)
+    {
+        if (playback is not null) return (playback[i * 2], playback[i * 2 + 1]);
+        var p = document.Particles[i];
+        return (p.X, p.Y);
+    }
+
+    internal Point ToScreen(double x, double y) =>
+        new(ActualWidth / 2 + (x - centreX) * zoom, ActualHeight / 2 - (y - centreY) * zoom);
+
+    internal Point ToWorld(Point s) =>
+        new(centreX + (s.X - ActualWidth / 2) / zoom, centreY - (s.Y - ActualHeight / 2) / zoom);
+
+    private static double RadiusOnScreen(float mass) => Math.Clamp(0.6 + 0.6 * Math.Cbrt(Math.Abs(mass)), 1, 9);
+
+    // ---- Drawing ----
+
+    private void Redraw()
+    {
+        pixelsStale = true;
+        InvalidateVisual();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        Redraw();
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        var area = new Rect(0, 0, ActualWidth, ActualHeight);
+        dc.DrawRectangle(Background, null, area); // also makes the whole area clickable
+        if (area.Width < 1 || area.Height < 1) return;
+
+        DrawGrid(dc);
+        if (pixelsStale) DrawParticles();
+        dc.DrawImage(bitmap, area);
+        DrawBodies(dc);
+        DrawTool(dc);
+    }
+
+    private void DrawGrid(DrawingContext dc)
+    {
+        // The finest 1-2-5 spacing that keeps lines at least 50 pixels apart.
+        var decade = Math.Pow(10, Math.Floor(Math.Log10(50 / zoom)));
+        var spacing = new[] { 1, 2, 5, 10 }.Select(m => m * decade).First(d => d * zoom >= 50 || d >= 10 * decade);
+
+        var topLeft = ToWorld(new(0, 0));
+        var bottomRight = ToWorld(new(ActualWidth, ActualHeight));
+        for (var i = Math.Ceiling(topLeft.X / spacing); i * spacing <= bottomRight.X; i++)
+        {
+            var x = Math.Round(ToScreen(i * spacing, 0).X) + 0.5;
+            dc.DrawLine(i == 0 ? AxisPen : GridPen, new(x, 0), new(x, ActualHeight));
+        }
+        for (var i = Math.Ceiling(bottomRight.Y / spacing); i * spacing <= topLeft.Y; i++)
+        {
+            var y = Math.Round(ToScreen(0, i * spacing).Y) + 0.5;
+            dc.DrawLine(i == 0 ? AxisPen : GridPen, new(0, y), new(ActualWidth, y));
+        }
+    }
+
+    /// <summary>All bodies of one colour go into one geometry, which WPF draws far faster than thousands of shapes.</summary>
+    private void DrawBodies(DrawingContext dc)
+    {
+        if (document.Bodies.Count == 0) return;
+        var shapes = new StreamGeometry[BodyFills.Length];
+        var pens = new StreamGeometryContext[BodyFills.Length];
+        for (var i = 0; i < shapes.Length; i++)
+        {
+            shapes[i] = new StreamGeometry { FillRule = FillRule.Nonzero };
+            pens[i] = shapes[i].Open();
+        }
+        for (var i = 0; i < document.Bodies.Count; i++)
+        {
+            var b = BodyAt(i);
+            if (!float.IsFinite(b.X + b.Y + b.Angle)) continue;
+            var colour = playback is null && document.Selected.Contains(i) ? 1 : b.IsFixed ? 0 : 2 + i % (BodyFills.Length - 2);
+            Outline(pens[colour], b);
+        }
+        for (var i = 0; i < shapes.Length; i++)
+        {
+            pens[i].Close();
+            shapes[i].Freeze();
+            dc.DrawGeometry(BodyFills[i], BodyPen, shapes[i]);
+        }
+    }
+
+    private void Outline(StreamGeometryContext pen, Body b)
+    {
+        var (sin, cos) = Math.SinCos(b.Angle);
+        Point At(double u, double v) => ToScreen(b.X + cos * u - sin * v, b.Y + sin * u + cos * v);
+        if (!b.IsCircle)
+        {
+            pen.BeginFigure(At(-b.HalfWidth, -b.HalfHeight), isFilled: true, isClosed: true);
+            pen.LineTo(At(b.HalfWidth, -b.HalfHeight), true, false);
+            pen.LineTo(At(b.HalfWidth, b.HalfHeight), true, false);
+            pen.LineTo(At(-b.HalfWidth, b.HalfHeight), true, false);
+            return;
+        }
+        var size = new Size(b.HalfWidth * zoom, b.HalfWidth * zoom);
+        pen.BeginFigure(At(b.HalfWidth, 0), isFilled: true, isClosed: true);
+        pen.ArcTo(At(-b.HalfWidth, 0), size, 0, false, SweepDirection.Clockwise, true, false);
+        pen.ArcTo(At(b.HalfWidth, 0), size, 0, false, SweepDirection.Clockwise, true, false);
+        if (b.IsFixed) return;
+        pen.BeginFigure(At(0, 0), isFilled: false, isClosed: false); // a spoke, to see it roll
+        pen.LineTo(At(b.HalfWidth, 0), true, false);
+    }
+
+    private void DrawParticles()
+    {
+        dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var width = (int)Math.Ceiling(ActualWidth * dpiScale);
+        var height = (int)Math.Ceiling(ActualHeight * dpiScale);
+        if (bitmap is null || bitmap.PixelWidth != width || bitmap.PixelHeight != height)
+        {
+            bitmap = new(width, height, 96, 96, PixelFormats.Pbgra32, null);
+            pixels = new int[width * height];
+        }
+        else
+        {
+            Array.Clear(pixels);
+        }
+
+        var particles = document.Particles;
+        var count = ParticleCount;
+        var liquidRadius = Math.Max(1, 0.75 * options.Spacing * zoom * dpiScale);
+        for (var i = 0; i < count; i++)
+        {
+            var (x, y) = PositionOf(i);
+            var at = ToScreen(x, y);
+            if (!IsGravity)
+            {
+                DrawDrop(width, height, at.X * dpiScale, at.Y * dpiScale, liquidRadius, playback is null ? 0 : speeds[i]);
+                continue;
+            }
+            var mass = particles[i].Mass;
+            var colour = playback is null && document.Selected.Contains(i) ? SelectedColour
+                : mass >= 20 ? HeavyColour : LightColour;
+            DrawDisc(width, height, at.X * dpiScale, at.Y * dpiScale, RadiusOnScreen(mass) * dpiScale, colour);
+        }
+        bitmap.WritePixels(new(0, 0, width, height), pixels, width * 4, 0);
+        pixelsStale = false;
+    }
+
+    /// <summary>An opaque disc, deep blue at rest and foam white at speed.</summary>
+    private void DrawDrop(int width, int height, double cx, double cy, double radius, float speed)
+    {
+        if (!(cx > -radius && cx < width + radius && cy > -radius && cy < height + radius)) return;
+        var foam = Math.Clamp(speed / 9, 0, 1);
+        var colour = 255 << 24 | (int)(0x1E + foam * 0xC0) << 16 | (int)(0x78 + foam * 0x78) << 8 | (int)(0xD8 + foam * 0x24);
+        var left = Math.Max(0, (int)Math.Ceiling(cx - radius - 0.5));
+        var right = Math.Min(width - 1, (int)(cx + radius - 0.5));
+        var top = Math.Max(0, (int)Math.Ceiling(cy - radius - 0.5));
+        var bottom = Math.Min(height - 1, (int)(cy + radius - 0.5));
+        for (var py = top; py <= bottom; py++)
+        {
+            for (var px = left; px <= right; px++)
+            {
+                double dx = px + 0.5 - cx, dy = py + 0.5 - cy;
+                if (dx * dx + dy * dy <= radius * radius) pixels[py * width + px] = colour;
+            }
+        }
+    }
+
+    private void DrawDisc(int width, int height, double cx, double cy, double radius, (int R, int G, int B) colour)
+    {
+        // Written so that NaN is rejected as well: a scene can blow up.
+        if (!(cx > -radius && cx < width + radius && cy > -radius && cy < height + radius)) return;
+
+        var left = Math.Max(0, (int)(cx - radius - 0.5));
+        var right = Math.Min(width - 1, (int)(cx + radius + 0.5));
+        var top = Math.Max(0, (int)(cy - radius - 0.5));
+        var bottom = Math.Min(height - 1, (int)(cy + radius + 0.5));
+        for (var py = top; py <= bottom; py++)
+        {
+            for (var px = left; px <= right; px++)
+            {
+                double dx = px + 0.5 - cx, dy = py + 0.5 - cy;
+                var coverage = Math.Min(1, radius + 0.5 - Math.Sqrt(dx * dx + dy * dy));
+                if (coverage <= 0) continue;
+
+                ref var pixel = ref pixels[py * width + px];
+                var r = Math.Min(255, ((pixel >> 16) & 255) + (int)(colour.R * coverage));
+                var g = Math.Min(255, ((pixel >> 8) & 255) + (int)(colour.G * coverage));
+                var b = Math.Min(255, (pixel & 255) + (int)(colour.B * coverage));
+                var a = Math.Max(r, Math.Max(g, b)); // premultiplied: alpha may not be below any colour
+                pixel = a << 24 | r << 16 | g << 8 | b;
+            }
+        }
+    }
+
+    private void DrawTool(DrawingContext dc)
+    {
+        switch (drag)
+        {
+            case Drag.Place:
+                dc.DrawEllipse(null, ToolPen, dragStart, 4, 4);
+                DrawArrow(dc, dragStart, mouse);
+                return;
+            case Drag.Shape when tool is Tool.Box or Tool.Fill:
+                dc.DrawRectangle(MarqueeFill, ToolPen, new(dragStart, mouse));
+                return;
+            case Drag.Shape when tool is Tool.Wall or Tool.Pyramid:
+                dc.DrawLine(ToolPen, dragStart, mouse);
+                return;
+            case Drag.Shape:
+                var radius = (mouse - dragStart).Length;
+                dc.DrawEllipse(null, ToolPen, dragStart, radius, radius);
+                return;
+            case Drag.Marquee:
+                dc.DrawRectangle(MarqueeFill, ToolPen, new(dragStart, mouse));
+                return;
+        }
+        if (mouseInside && !IsPlaying && tool is (Tool.Brush or Tool.Erase))
+            dc.DrawEllipse(null, ToolPen, mouse, options.BrushRadius * zoom, options.BrushRadius * zoom);
+    }
+
+    private static void DrawArrow(DrawingContext dc, Point from, Point to)
+    {
+        var along = to - from;
+        if (along.Length < 4) return;
+        dc.DrawLine(ToolPen, from, to);
+        along.Normalize();
+        var across = new Vector(-along.Y, along.X);
+        dc.DrawLine(ToolPen, to, to - along * 9 + across * 5);
+        dc.DrawLine(ToolPen, to, to - along * 9 - across * 5);
+    }
+
+    // ---- Mouse ----
+
+    protected override void OnMouseDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseDown(e);
+        Focus();
+        e.Handled = true;
+        PointerDown(e.GetPosition(this), e.ChangedButton);
+        if (drag != Drag.None) CaptureMouse();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        mouseInside = true;
+        PointerMove(e.GetPosition(this));
+    }
+
+    protected override void OnMouseUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseUp(e);
+        PointerUp(e.GetPosition(this), e.ChangedButton);
+        if (drag == Drag.None) ReleaseMouseCapture();
+    }
+
+    // The tools themselves, apart from WPF's mouse events so that tests can drive them.
+
+    internal void PointerDown(Point at, MouseButton button)
+    {
+        if (drag != Drag.None) return;
+        mouse = dragStart = at;
+        if (button is MouseButton.Middle or MouseButton.Right) drag = Drag.Pan;
+        else if (button == MouseButton.Left && !IsPlaying) drag = BeginEdit();
+        else if (button == MouseButton.Left && !IsGravity)
+        {
+            drag = Drag.Poke;
+            Poke(true);
+        }
+        InvalidateVisual();
+    }
+
+    private void Poke(bool down)
+    {
+        var at = ToWorld(mouse);
+        Poked?.Invoke(new(down, (float)at.X, (float)at.Y));
+    }
+
+    private Drag BeginEdit()
+    {
+        switch (tool)
+        {
+            case Tool.Particle:
+                return Drag.Place;
+            case Tool.Disk or Tool.Box or Tool.Circle or Tool.Wall or Tool.Pyramid or Tool.Fill:
+                return Drag.Shape;
+            case Tool.Brush:
+                document.Checkpoint();
+                Spray();
+                return Drag.Brush;
+            case Tool.Erase:
+                edited = false;
+                Erase();
+                return Drag.Erase;
+        }
+
+        var extend = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var hit = IsGravity ? HitParticle(mouse) : HitBody(mouse);
+        if (hit < 0)
+        {
+            if (!extend) document.Selected.Clear();
+            document.NotifyChanged();
+            return Drag.Marquee;
+        }
+        if (extend && document.Selected.Remove(hit))
+        {
+            document.NotifyChanged();
+            return Drag.None;
+        }
+        if (!extend && !document.Selected.Contains(hit)) document.Selected.Clear();
+        document.Selected.Add(hit);
+        document.NotifyChanged();
+        edited = false;
+        return Drag.Move;
+    }
+
+    internal void PointerMove(Point at)
+    {
+        var previous = mouse;
+        mouse = at;
+        switch (drag)
+        {
+            case Drag.Pan:
+                centreX -= (mouse.X - previous.X) / zoom;
+                centreY += (mouse.Y - previous.Y) / zoom;
+                Redraw();
+                break;
+            case Drag.Brush when (mouse - dragStart).Length >= Math.Max(3, options.BrushRadius * zoom / 3):
+                dragStart = mouse; // one dab per this much travel
+                Spray();
+                break;
+            case Drag.Erase:
+                Erase();
+                break;
+            case Drag.Move:
+                MoveSelection((mouse - previous) / zoom);
+                break;
+            case Drag.Poke:
+                Poke(true);
+                break;
+        }
+        if (drag != Drag.None || tool is Tool.Brush or Tool.Erase) InvalidateVisual();
+    }
+
+    internal void PointerUp(Point at, MouseButton button)
+    {
+        var expected = drag == Drag.Pan ? button is MouseButton.Middle or MouseButton.Right : button == MouseButton.Left;
+        if (drag == Drag.None || !expected) return;
+        mouse = at;
+        var finished = drag;
+        drag = Drag.None;
+
+        var from = ToWorld(dragStart);
+        var to = ToWorld(mouse);
+        var distance = (mouse - dragStart).Length;
+        switch (finished)
+        {
+            case Drag.Place:
+                // Drag to throw: the arrow's length in world units is the speed.
+                var velocity = distance < 4 ? default : to - from;
+                document.Checkpoint();
+                Add([new((float)from.X, (float)from.Y, (float)velocity.X, (float)velocity.Y, options.Mass)]);
+                break;
+            case Drag.Shape when distance >= 4:
+                FinishShape(from, to);
+                break;
+            case Drag.Poke:
+                Poke(false);
+                break;
+            case Drag.Marquee:
+                var box = new Rect(from, to);
+                for (var i = 0; i < (IsGravity ? document.Particles.Count : document.Bodies.Count); i++)
+                {
+                    var (x, y) = IsGravity ? PositionOf(i) : (document.Bodies[i].X, document.Bodies[i].Y);
+                    if (box.Contains(x, y)) document.Selected.Add(i);
+                }
+                document.NotifyChanged();
+                break;
+        }
+        InvalidateVisual();
+    }
+
+    private void FinishShape(Point from, Point to)
+    {
+        var across = to - from;
+        double left = Math.Min(from.X, to.X), bottom = Math.Min(from.Y, to.Y);
+        double width = Math.Abs(across.X), height = Math.Abs(across.Y);
+        var centre = from + across / 2;
+        const double least = 0.02;
+        if (tool == Tool.Disk)
+        {
+            document.Checkpoint();
+            Add(SceneDocument.Disk((float)from.X, (float)from.Y, (float)across.Length, options));
+            return;
+        }
+        if (tool == Tool.Fill)
+        {
+            // Nothing inside a body: it would be shot out when the run starts.
+            var drops = SceneDocument.Fill(left, bottom, left + width, bottom + height, options.Spacing)
+                .Where(p => document.Bodies.TrueForAll(b => b.Distance(p.X, p.Y) > options.Spacing / 2)).ToArray();
+            if (drops.Length == 0) return;
+            document.Checkpoint();
+            Add(drops);
+            return;
+        }
+
+        Body[] bodies = tool switch
+        {
+            Tool.Circle => [options.Body(from.X, from.Y, Math.Max(least, across.Length), 0)],
+            Tool.Wall => [options.Body(centre.X, centre.Y, across.Length / 2 + options.Thickness / 2, options.Thickness / 2,
+                Math.Atan2(across.Y, across.X), isFixed: true)],
+            Tool.Pyramid => SceneDocument.Pyramid(left,
+                (int)Math.Clamp((width / options.BlockSize - 1) / 1.05 + 1, 1, 90), from.Y, options), // 90 rows is about the body limit
+            _ => [options.Body(centre.X, centre.Y, Math.Max(least, width / 2), Math.Max(least, height / 2))],
+        };
+        document.Checkpoint();
+        if (!document.Add(bodies)) Message?.Invoke($"A scene can hold at most {Wire.BodyLimit} bodies.");
+    }
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        e.Handled = true;
+        ZoomAt(e.GetPosition(this), Math.Pow(1.2, e.Delta / 120.0));
+    }
+
+    /// <summary>Zooms while keeping the world point under the cursor where it is.</summary>
+    internal void ZoomAt(Point at, double factor)
+    {
+        var before = ToWorld(at);
+        zoom = ClampZoom(zoom * factor);
+        var after = ToWorld(at);
+        centreX += before.X - after.X;
+        centreY += before.Y - after.Y;
+        Redraw();
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        mouseInside = false;
+        InvalidateVisual();
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (drag != Drag.None) CancelDrag();
+    }
+
+    public void CancelDrag()
+    {
+        if (drag == Drag.None) return;
+        if (drag == Drag.Poke) Poke(false);
+        drag = Drag.None;
+        ReleaseMouseCapture();
+        InvalidateVisual();
+    }
+
+    // ---- Edits ----
+
+    private void Add(Particle[] particles)
+    {
+        if (!document.Add(particles)) Message?.Invoke($"A scene can hold at most {Wire.ParticleLimit} particles.");
+    }
+
+    private void Spray()
+    {
+        var at = ToWorld(mouse);
+        var dab = new Particle[options.BrushCount];
+        for (var i = 0; i < dab.Length; i++)
+        {
+            var r = options.BrushRadius * MathF.Sqrt(Random.Shared.NextSingle());
+            var (sin, cos) = MathF.SinCos(Random.Shared.NextSingle() * MathF.Tau);
+            dab[i] = new((float)at.X + r * cos, (float)at.Y + r * sin, 0, 0, options.Mass);
+        }
+        Add(dab);
+    }
+
+    private void Erase()
+    {
+        var at = ToWorld(mouse);
+        var r2 = (double)options.BrushRadius * options.BrushRadius;
+        bool Hit(Particle p) => (p.X - at.X) * (p.X - at.X) + (p.Y - at.Y) * (p.Y - at.Y) <= r2;
+        bool Touches(Body b) => b.Distance((float)at.X, (float)at.Y) <= options.BrushRadius;
+        if (!document.Particles.Exists(Hit) && !document.Bodies.Exists(Touches)) return;
+        CheckpointOnce();
+        document.RemoveWhere(Hit, Touches);
+    }
+
+    private void CheckpointOnce()
+    {
+        if (!edited) document.Checkpoint();
+        edited = true;
+    }
+
+    private void MoveSelection(Vector by)
+    {
+        if (by.Length == 0) return;
+        CheckpointOnce();
+        foreach (var i in document.Selected)
+        {
+            if (!IsGravity)
+            {
+                var b = document.Bodies[i];
+                document.Bodies[i] = b with { X = b.X + (float)by.X, Y = b.Y - (float)by.Y };
+                continue;
+            }
+            var p = document.Particles[i];
+            document.Particles[i] = p with { X = p.X + (float)by.X, Y = p.Y - (float)by.Y };
+        }
+        document.NotifyChanged();
+    }
+
+    private int HitBody(Point at)
+    {
+        var world = ToWorld(at);
+        // The last one is drawn on top.
+        return document.Bodies.FindLastIndex(b => b.Distance((float)world.X, (float)world.Y) <= 3 / zoom);
+    }
+
+    private int HitParticle(Point at)
+    {
+        var best = -1;
+        var bestDistance = double.MaxValue;
+        for (var i = 0; i < document.Particles.Count; i++)
+        {
+            var p = document.Particles[i];
+            var distance = (ToScreen(p.X, p.Y) - at).Length;
+            if (distance > RadiusOnScreen(p.Mass) + 4 || distance >= bestDistance) continue;
+            (best, bestDistance) = (i, distance);
+        }
+        return best;
+    }
+
+    private static T Frozen<T>(T value) where T : Freezable
+    {
+        value.Freeze();
+        return value;
+    }
+
+    private static Pen FrozenPen(Color colour, double width) => Frozen(new Pen(new SolidColorBrush(colour), width));
+}

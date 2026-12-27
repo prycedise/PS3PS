@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ps3ps.Designer/Ps3ps.Designer.csproj" />
+    <Project Path="src/Ps3ps.Protocol/Ps3ps.Protocol.csproj" />
+    <Project Path="src/Ps3ps.StandIn/Ps3ps.StandIn.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ps3ps.Designer.Tests/Ps3ps.Designer.Tests.csproj" />
+    <Project Path="tests/Ps3ps.Tests/Ps3ps.Tests.csproj" />
+  </Folder>
+</Solution>

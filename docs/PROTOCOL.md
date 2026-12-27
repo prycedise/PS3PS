@@ -1,0 +1,202 @@
+# PS3PS wire protocol, version 1
+
+One TCP connection between the designer (client) and a solver (server: the PS3 or the
+stand-in). Default port **38300**. A solver serves one client at a time.
+
+- All integers and floats are **big-endian**, which is the PS3's native order. Floats are IEEE-754 single precision.
+- Every struct is a multiple of 16 bytes, and particle arrays start 16-byte aligned if the
+  message buffer is, so the PPU can receive into an aligned buffer and the SPUs can DMA from it.
+- Reserved fields are sent as 0 and ignored on receipt.
+- World axes: x right, y up.
+
+## Message header (16 bytes)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | magic `0x50533350` ("PS3P") |
+| 4 | u16 | version, 1 |
+| 6 | u16 | message type |
+| 8 | u32 | run id |
+| 12 | u32 | payload length in bytes (at most 1 MiB) |
+
+The client picks a new run id for every LOAD. The solver copies it into every FRAME of that
+run, so the client can drop frames of an older run that were still in flight.
+
+## Messages
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| 1 | HELLO | client → solver | none |
+| 2 | WELCOME | solver → client | solver info, 48 bytes |
+| 3 | LOAD | client → solver | scene |
+| 4 | RUN | client → solver | u32 frame count (0 = until paused), 3 × u32 reserved |
+| 5 | PAUSE | client → solver | none |
+| 6 | FRAME | solver → client | timings and positions |
+| 7 | ERROR | solver → client | UTF-8 text, no terminator |
+| 8 | LOAD_WORLD | client → solver | a rigid or liquid world |
+| 9 | POINTER | client → solver | the mouse, 16 bytes |
+| 10 | NODE_LOAD | cluster → node | masses |
+| 11 | ACCELERATE | cluster → node | positions |
+| 12 | ACCELERATIONS | node → cluster | the answer to ACCELERATE |
+
+Types from 8 on were added after the first PS3 app. WELCOME says whether a solver knows them.
+
+### WELCOME
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | most particles the solver accepts |
+| 4 | u32 | workers available (1–6) |
+| 8 | u32 | kinds of world accepted by LOAD_WORLD, and more: bit 0 (value 1) = can be a node of a cluster, bit 1 (value 2) = rigid, bit 2 (value 4) = liquid. 0 = LOAD only |
+| 12 | u16 | most bodies in a liquid world, 0 = the same as in a rigid one |
+| 14 | u16 | most bodies in a rigid world |
+| 16 | char[32] | solver name, UTF-8, zero padded |
+
+### LOAD
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | particle count N |
+| 4 | f32 | gravitational constant G |
+| 8 | f32 | softening length ε, > 0 |
+| 12 | f32 | time step dt, > 0 |
+| 16 | u32 | steps per frame (1–1000) |
+| 20 | u32 | target frames per second, 0 = as fast as possible |
+| 24 | u32 | workers to use, 0 = all |
+| 28 | u32 | reserved |
+| 32 | f32[4] × N | x, y, mass, reserved |
+| 32 + 16N | f32[2] × N | vx, vy |
+
+### LOAD_WORLD
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | kind: 1 = rigid, 2 = liquid |
+| 4 | u32 | body count B (at most 4096) |
+| 8 | u32 | particle count N |
+| 12 | f32 | gravity, along y; negative is down |
+| 16 | f32 | time step dt, > 0 |
+| 20 | u32 | steps per frame (1–1000) |
+| 24 | u32 | target frames per second, 0 = as fast as possible |
+| 28 | u32 | workers to use, 0 = all |
+| 32 | u32 | substeps per step (1–50) |
+| 36 | f32 | liquid: distance between particles at rest |
+| 40 | f32 | liquid: viscosity (0–1) |
+| 44 | u32[5] | reserved |
+| 64 | body × B | 48 bytes each, see below |
+| 64 + 48B | f32[4] × N | x, y, vx, vy |
+
+A body is 12 × f32: x, y, angle, half width, half height, vx, vy, spin, density, friction,
+bounce, reserved. Angles are in radians, counterclockwise. A half height of 0 makes a circle
+whose radius is the half width. A density of 0 makes a body that never moves. All bodies in a
+liquid world must be fixed.
+
+### POINTER
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | 1 while the button is down, else 0 |
+| 4 | f32[2] | x, y in world units |
+| 12 | u32 | reserved |
+
+Takes effect from the next frame. In a rigid world, pressing on a moving body grabs it there by
+a spring; in a liquid, it pulls nearby particles. Send it only to solvers that accept worlds.
+
+### NODE_LOAD, ACCELERATE, ACCELERATIONS
+
+A cluster is itself a client of each of its nodes. It moves the particles; a node only works out
+accelerations, for the slice that each ACCELERATE asks for, and answers with ACCELERATIONS. A
+node needs no RUN and sends no frames. All arrays are padded with massless particles to a
+multiple of 32, and so are `from` and `to`. P is the padded count.
+
+NODE_LOAD:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | P |
+| 4 | f32 | gravitational constant G |
+| 8 | f32 | softening length ε |
+| 12 | u32 | reserved |
+| 16 | f32 × P | masses |
+
+ACCELERATE, and ACCELERATIONS with its fields in brackets:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | from |
+| 4 | u32 | to |
+| 8 | u32 | sequence number, copied into the answer |
+| 12 | u32 | reserved [compute time in microseconds] |
+| 16 | f32 × P [f32 × (to − from)] | x of all particles [x accelerations of the slice] |
+| … | f32 × P [f32 × (to − from)] | y of all particles [y accelerations of the slice] |
+
+### FRAME
+Times are in microseconds and cover all the steps in the frame.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | step number, counted from the start of the run |
+| 4 | f32 | simulated time |
+| 8 | u32 | item count N: bodies in a rigid world, otherwise particles |
+| 12 | u32 | workers used; in a cluster, machines |
+| 16 | u32 | total compute time |
+| 20 | u32 | of which: forces (rigid: collision, liquid: finding neighbours), wall time |
+| 24 | u32 | of which: integration (rigid and liquid: solving) |
+| 28 | u32 | time spent sending the previous frame |
+| 32 | u32[6] | busy time of each worker |
+| 56 | u32 | floats per item S: 2, or 4 in a rigid world. 0 means 2 |
+| 60 | u32 | reserved |
+| 64 | f32[S] × N | x, y; and if S is 4: angle, reserved |
+
+Items are in the order in which they were loaded.
+
+## Session
+
+1. The client connects and sends HELLO. The solver answers WELCOME, or ERROR and closes if it
+   is busy or the version does not match.
+2. LOAD or LOAD_WORLD replaces the scene and leaves the solver paused at step 0. There is no reply on
+   success. A bad scene gets ERROR; the connection stays open with no scene loaded.
+3. RUN starts streaming frames. With a frame count, the solver pauses itself after that many;
+   RUN with 1 is a single step. RUN while already running replaces the remaining count.
+4. PAUSE stops after the current frame. Frames already sent may still arrive.
+5. A malformed header or payload size gets ERROR and the solver closes the connection.
+
+The solver looks for incoming messages between frames. There are no acknowledgements: if the
+client falls behind, TCP blocks the solver's send. The client must therefore always keep
+reading, and simply shows the newest frame.
+
+## Physics
+
+### Gravity
+
+Every solver must integrate the same equations, so results can be compared:
+
+    a_i = G · Σ_j m_j · (p_j − p_i) / (|p_j − p_i|² + ε²)^(3/2)
+
+The term j = i is zero, so it needs no special case. Integration is kick-drift-kick leapfrog:
+
+    v += a·dt/2;  p += v·dt;  a = accel(p);  v += a·dt/2
+
+The first `a` is computed when the scene is loaded and is not included in any frame's timings.
+Rounding differs between solvers and N-body systems are chaotic, so expect close agreement
+over short runs and only statistical agreement (energy, momentum) over long ones.
+
+### Rigid and liquid worlds
+
+Here only the behaviour has to agree, not the numbers: the result depends on the order in which
+contacts are solved. The stand-in is the reference.
+
+- **Rigid** (`RigidSolver.cs`): contacts are found once per step. Each substep applies gravity,
+  the pointer's spring and the impulses of the substep before; solves the contacts with a soft
+  push out of overlap; moves; and solves again without the push. Bounce comes last. The friction
+  of a contact is √(f₁·f₂) and its bounce is the larger of the two. On the PS3
+  (`ps3/source/rigid.c`, `ps3/spu/rigid.c`) all SPUs look for contacts, and then one of them
+  solves these four at a time. Scenes with a contact or two match the stand-in to within
+  rounding; piles only behave alike.
+- **Liquid** (`LiquidSolver.cs`): position based fluid. Each substep moves the particles, finds
+  the neighbours within 2.5 spacings, makes 3 density corrections, takes the velocities from the
+  change in position, and blends them with the neighbours' by the viscosity. The PS3 does the
+  same (`ps3/source/liquid.c`, `ps3/spu/liquid.c`), and stays within rounding of the stand-in
+  for the first frames. They differ a little where liquid starts out squashed, such as
+  inside a body: the stand-in lists neighbours once per substep, while the PS3 looks again at
+  every correction.

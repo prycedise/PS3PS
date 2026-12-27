@@ -1,0 +1,187 @@
+<Window x:Class="Ps3ps.Designer.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Ps3ps.Designer"
+        Title="PS3PS" Width="1360" Height="900" MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style x:Key="Tool" TargetType="RadioButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+            <Setter Property="GroupName" Value="Tool" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style x:Key="Tab" TargetType="RadioButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+            <Setter Property="GroupName" Value="Tab" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Padding" Value="18,6" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style x:Key="Command" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Margin" Value="0,12,0,6" />
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Opacity" Value="0.8" />
+        </Style>
+        <Style x:Key="Value" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="Margin" Value="0,2" />
+            <Setter Property="FontFamily" Value="Consolas" />
+        </Style>
+        <Style x:Key="Field" TargetType="DockPanel">
+            <Setter Property="Margin" Value="0,0,0,3" />
+        </Style>
+        <Style x:Key="Number" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="Width" Value="110" />
+            <Setter Property="DockPanel.Dock" Value="Right" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <StackPanel x:Name="TabBar" DockPanel.Dock="Top" Orientation="Horizontal" Margin="12,10,12,0" />
+        <DockPanel DockPanel.Dock="Top" Margin="12,8,12,10">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <ComboBox x:Name="SolverBox" Width="170" Margin="0,0,4,0" SelectedIndex="0"
+                          AutomationProperties.Name="Solver" SelectionChanged="SolverBox_SelectionChanged">
+                    <ComboBoxItem Content="Stand-in (this PC)" />
+                    <ComboBoxItem Content="PS3" />
+                    <ComboBoxItem Content="Cluster" ToolTip="Gravity only: this PC and the solvers at these addresses share the work" />
+                </ComboBox>
+                <TextBox x:Name="HostBox" Width="150" Margin="0,0,12,0" Visibility="Collapsed"
+                         AutomationProperties.Name="PS3 address"
+                         ToolTip="The PS3's IP address, optionally with :port" />
+                <Button x:Name="RunButton" Content="Run" MinWidth="80" Style="{StaticResource Command}"
+                        ToolTip="Run or stop (F5)" Click="Run_Click" />
+                <Button x:Name="PauseButton" Content="Pause" MinWidth="80" Style="{StaticResource Command}"
+                        ToolTip="Pause or resume (Space)" Click="Pause_Click" />
+                <Button x:Name="StepButton" Content="Step" Style="{StaticResource Command}" Margin="0"
+                        ToolTip="Compute one frame (F10)" Click="Step_Click" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <Button Content="New" Style="{StaticResource Command}" ToolTip="Ctrl+N" Click="New_Click" />
+                <Button Content="Open" Style="{StaticResource Command}" ToolTip="Ctrl+O" Click="Open_Click" />
+                <Button Content="Save" Style="{StaticResource Command}" ToolTip="Ctrl+S" Click="Save_Click" Margin="0,0,20,0" />
+                <StackPanel x:Name="ToolBar" Orientation="Horizontal" />
+            </StackPanel>
+        </DockPanel>
+
+        <DockPanel DockPanel.Dock="Bottom" Margin="12,6">
+            <TextBlock DockPanel.Dock="Right" Opacity="0.6"
+                       Text="Wheel: zoom    Right-drag: pan    Home: fit    Ctrl+Z / Ctrl+Y: undo / redo" />
+            <TextBlock x:Name="StatusText" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+        </DockPanel>
+
+        <ScrollViewer DockPanel.Dock="Right" Width="290" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="SidePanel" Margin="16,0,16,16">
+                <StackPanel x:Name="EditPanel">
+                    <StackPanel x:Name="ToolPanel">
+                        <TextBlock x:Name="ToolHeading" Style="{StaticResource Heading}" Margin="0,4,0,8" />
+                        <DockPanel x:Name="MassField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Mass" Text="{Binding Mass, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Particle mass" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="RadiusField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Radius" Text="{Binding BrushRadius, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Radius" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="BrushCountField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Per dab" Text="{Binding BrushCount, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Particles per dab" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="DiskCountField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Disk particles" Text="{Binding DiskCount, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Particles" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="CentreMassField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Centre mass" Text="{Binding CentreMass, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Centre mass" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="BlockSizeField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Block size" Text="{Binding BlockSize, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Block size" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="ThicknessField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Thickness" Text="{Binding Thickness, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Thickness" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="DensityField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Density" Text="{Binding Density, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Density" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="FrictionField" Style="{StaticResource Field}">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Friction" Text="{Binding Friction, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Friction" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <DockPanel x:Name="BounceField" Style="{StaticResource Field}" ToolTip="0 = none, 1 = bounces back to the same height">
+                            <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Bounce" Text="{Binding Bounce, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Text="Bounce" Style="{StaticResource Label}" />
+                        </DockPanel>
+                        <CheckBox x:Name="FixedField" Content="Fixed in place" IsChecked="{Binding Fixed}" Focusable="False" />
+                    </StackPanel>
+
+                    <TextBlock Text="Simulation" Style="{StaticResource Heading}" />
+                    <DockPanel x:Name="WorldGravityField" Style="{StaticResource Field}" ToolTip="Negative is down">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="World gravity" Text="{Binding WorldGravity, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Gravity" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel x:Name="SubstepsField" Style="{StaticResource Field}" ToolTip="More is stiffer and slower">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Substeps" Text="{Binding Substeps, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Substeps" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel x:Name="SpacingField" Style="{StaticResource Field}" ToolTip="Distance between liquid particles. Set it before filling.">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Spacing" Text="{Binding Spacing, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Particle spacing" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel x:Name="ViscosityField" Style="{StaticResource Field}" ToolTip="0 = thin and lively, 1 = thick">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Viscosity" Text="{Binding Viscosity, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Viscosity" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel x:Name="GravityField" Style="{StaticResource Field}">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Gravity" Text="{Binding Gravity, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Gravity" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel x:Name="SofteningField" Style="{StaticResource Field}" ToolTip="Distance below which gravity is weakened, to tame close encounters">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Softening" Text="{Binding Softening, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Softening" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Field}">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Time step" Text="{Binding TimeStep, UpdateSourceTrigger=PropertyChanged, StringFormat=0.#######}" />
+                        <TextBlock Text="Time step (s)" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Field}">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Steps per frame" Text="{Binding StepsPerFrame, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Steps per frame" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Field}" ToolTip="0 = as fast as the solver can go">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Target fps" Text="{Binding TargetFps, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Target fps (0 = max)" Style="{StaticResource Label}" />
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Field}" ToolTip="SPUs on the PS3, threads in the stand-in">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Workers" Text="{Binding Workers, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Workers (0 = all)" Style="{StaticResource Label}" />
+                    </DockPanel>
+                </StackPanel>
+
+                <TextBlock Text="Timings" Style="{StaticResource Heading}" />
+                <Grid x:Name="TimingGrid">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                </Grid>
+                <TextBlock x:Name="LoadHeading" Text="Worker load" Style="{StaticResource Heading}" />
+                <StackPanel x:Name="WorkerBars" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <local:SceneCanvas x:Name="Canvas" />
+    </DockPanel>
+</Window>

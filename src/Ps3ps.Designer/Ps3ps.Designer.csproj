@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- Application.ThemeMode (the built-in dark theme) is still marked experimental. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ps3ps.Designer.Tests" />
+    <ProjectReference Include="..\Ps3ps.Protocol\Ps3ps.Protocol.csproj" />
+    <ProjectReference Include="..\Ps3ps.StandIn\Ps3ps.StandIn.csproj" />
+  </ItemGroup>
+</Project>
