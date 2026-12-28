@@ -96,7 +96,13 @@ public sealed class Options(SceneKind kind = SceneKind.Gravity) : INotifyPropert
         }
     }
 
-    // Tool options. Not saved with the scene.
+    // Not saved with the scene, like everything from here on.
+    private float preRenderSeconds = 10;
+
+    /// <summary>How long a pre-rendered run takes to play.</summary>
+    public float PreRenderSeconds { get => preRenderSeconds; set => preRenderSeconds = Between(0.1f, 3600, value); }
+
+    // Tool options.
     private float mass = 1, brushRadius = kind == SceneKind.Gravity ? 20 : 0.5f, centreMass = 2000;
     private int brushCount = 5, diskCount = 1000;
 

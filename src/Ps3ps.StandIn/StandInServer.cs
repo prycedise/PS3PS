@@ -25,6 +25,9 @@ public sealed class StandInServer : IDisposable
 
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
 
+    public int Workers => info.Workers;
+    public bool HasClient => !idle.IsSet;
+
     /// <param name="maxParticles">By default as many as the PS3; for a cluster, as many as its nodes accept.</param>
     /// <param name="nodes">
     /// Addresses of other solvers. If given, this server is a cluster: it shares the work with them.

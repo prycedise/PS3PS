@@ -56,6 +56,33 @@ public class DesignerTests
         Assert.Equal(liquid.Length, document.Particles.Count);
     }
 
+    /// <summary>One body too few to be painted into the bitmap, and then enough: it must look the same.</summary>
+    [Fact]
+    public void CrowdsLookLikeFewBodies() => WithCanvas((canvas, document, _) =>
+    {
+        Body[] shown =
+        [
+            new(-60, 20, 0.5f, 40, 20, 0, 0, 0, 1, 0, 0), new(60, 20, 1, 30, 0, 0, 0, 0, 1, 0, 0),
+            new(0, -80, 0, 120, 10, 0, 0, 0, 0, 0, 0), new(10, 70, -0.3f, 25, 25, 0, 0, 0, 1, 0, 0),
+        ];
+        int[] Picture(int others)
+        {
+            document.Reset([], [.. shown, .. Enumerable.Repeat(new Body(1e5f, 0, 0, 25, 25, 0, 0, 0, 1, 0, 0), others)]); // out of sight
+            canvas.UpdateLayout();
+            var target = new System.Windows.Media.Imaging.RenderTargetBitmap(600, 400, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            target.Render(canvas);
+            var pixels = new int[600 * 400];
+            target.CopyPixels(pixels, 600 * 4, 0);
+            return pixels;
+        }
+        var few = Picture(0);
+        var many = Picture(SceneCanvas.ManyBodies);
+        static int Difference(int a, int b) => new[] { 0, 8, 16 }.Max(s => Math.Abs((a >> s & 255) - (b >> s & 255)));
+        var different = few.Zip(many, Difference).Count(d => d > 60);
+        Assert.True(few.Distinct().Count() > 20); // something was drawn
+        Assert.InRange(different, 0, 900); // of the 240000: only along the edges, where the softness differs
+    }, SceneKind.Rigid);
+
     [Fact]
     public void ParticleToolPlacesAndThrows() => WithCanvas((canvas, document, options) =>
     {

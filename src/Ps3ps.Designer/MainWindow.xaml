@@ -47,12 +47,9 @@
 
     <DockPanel>
         <DockPanel DockPanel.Dock="Top" Margin="12,10,12,0">
-            <CheckBox x:Name="NoLimitsBox" DockPanel.Dock="Right" Content="No limits" VerticalAlignment="Center" Focusable="False"
+            <CheckBox x:Name="NoLimitsBox" DockPanel.Dock="Right" Content="No limits" VerticalAlignment="Center" Margin="12,0,0,0" Focusable="False"
                       Checked="NoLimitsBox_Changed" Unchecked="NoLimitsBox_Changed"
                       ToolTip="Lets scenes grow as far as this PC's memory goes, however slowly they run. For the stand-in and clusters: what fits in a PS3 stays the same" />
-            <StackPanel x:Name="TabBar" Orientation="Horizontal" />
-        </DockPanel>
-        <DockPanel DockPanel.Dock="Top" Margin="12,8,12,10">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <ComboBox x:Name="SolverBox" Width="170" Margin="0,0,4,0" SelectedIndex="0"
                           AutomationProperties.Name="Solver" SelectionChanged="SolverBox_SelectionChanged">
@@ -60,9 +57,17 @@
                     <ComboBoxItem Content="PS3" />
                     <ComboBoxItem Content="Cluster" ToolTip="This PC and the solvers at these addresses share the work" />
                 </ComboBox>
-                <TextBox x:Name="HostBox" Width="150" Margin="0,0,12,0" Visibility="Collapsed"
+                <TextBox x:Name="HostBox" Width="150" Visibility="Collapsed"
                          AutomationProperties.Name="PS3 address"
                          ToolTip="The PS3's IP address, optionally with :port" />
+            </StackPanel>
+            <StackPanel x:Name="TabBar" Orientation="Horizontal" />
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="12,8,12,10">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="RenderButton" Content="Pre-render" Style="{StaticResource Command}"
+                        ToolTip="Compute some seconds first, then play them smoothly (F6). For scenes that are too slow to run live"
+                        Click="Render_Click" />
                 <Button x:Name="RunButton" Content="Run" MinWidth="80" Style="{StaticResource Command}"
                         ToolTip="Run or stop (F5)" Click="Run_Click" />
                 <Button x:Name="PauseButton" Content="Pause" MinWidth="80" Style="{StaticResource Command}"
@@ -181,6 +186,10 @@
                         <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Target fps" Text="{Binding TargetFps, UpdateSourceTrigger=PropertyChanged}" />
                         <TextBlock Text="Target fps (0 = max)" Style="{StaticResource Label}" />
                     </DockPanel>
+                    <DockPanel Style="{StaticResource Field}" ToolTip="How many seconds of playback the Pre-render button makes">
+                        <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Pre-render seconds" Text="{Binding PreRenderSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Text="Pre-render (s)" Style="{StaticResource Label}" />
+                    </DockPanel>
                     <DockPanel Style="{StaticResource Field}" ToolTip="SPUs on the PS3, threads in the stand-in">
                         <TextBox Style="{StaticResource Number}" AutomationProperties.Name="Workers" Text="{Binding Workers, UpdateSourceTrigger=PropertyChanged}" />
                         <TextBlock Text="Workers (0 = all)" Style="{StaticResource Label}" />
@@ -198,6 +207,16 @@
                 <StackPanel x:Name="WorkerBars" />
             </StackPanel>
         </ScrollViewer>
+
+        <DockPanel x:Name="PlaybackBar" DockPanel.Dock="Bottom" Margin="12,8,0,2" Visibility="Collapsed">
+            <CheckBox x:Name="LoopBox" DockPanel.Dock="Right" Content="Loop" IsChecked="True" Focusable="False" VerticalAlignment="Center" Margin="12,0,0,0" MinWidth="0" />
+            <TextBlock x:Name="PlaybackTime" DockPanel.Dock="Right" VerticalAlignment="Center" FontFamily="Consolas" Margin="12,0,0,0" />
+            <Grid>
+                <ProgressBar x:Name="RenderProgress" VerticalAlignment="Center" AutomationProperties.Name="Pre-render progress" />
+                <Slider x:Name="Timeline" VerticalAlignment="Center" SmallChange="1" LargeChange="30" IsMoveToPointEnabled="True"
+                        AutomationProperties.Name="Timeline" ValueChanged="Timeline_ValueChanged" />
+            </Grid>
+        </DockPanel>
 
         <local:SceneCanvas x:Name="Canvas" />
     </DockPanel>

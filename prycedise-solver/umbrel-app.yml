@@ -1,0 +1,29 @@
+manifestVersion: 1
+id: prycedise-solver
+name: PS3PS Solver
+tagline: Lend your Umbrel to physics simulations
+icon: https://raw.githubusercontent.com/prycedise/PS3PS/main/docs/images/solver-icon.svg
+category: Development
+version: "1.4.0"
+port: 38301
+description: >-
+  PS3PS is a Windows app for 2D physics scenes: gravity, rigid bodies, liquid and soft bodies. It can
+  share the work between the PC, PlayStation 3 consoles and other machines.
+
+
+  This app makes your Umbrel one of those machines. Open it to see the address to enter in the designer.
+
+
+  It accepts connections from anyone on your network, on port 38300, and stores nothing.
+developer: prycedise
+website: https://github.com/prycedise/PS3PS
+submitter: prycedise
+submission: https://github.com/prycedise/PS3PS
+repo: https://github.com/prycedise/PS3PS
+support: https://github.com/prycedise/PS3PS/issues
+gallery: []
+releaseNotes: ""
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

@@ -16,7 +16,8 @@ namespace Ps3ps.Designer;
 
 public partial class MainWindow : Window
 {
-    private enum State { Design, Starting, Running, Paused }
+    /// <summary>Rendering computes frames ahead; Playing shows those, and Held is that, paused.</summary>
+    private enum State { Design, Starting, Running, Paused, Rendering, Playing, Held }
 
     private enum Solver { StandIn, Ps3, Cluster } // in the order of SolverBox
 
@@ -72,6 +73,13 @@ public partial class MainWindow : Window
     private int runParticles, runStepsPerFrame;
     private float shownTime; // simulated time of the frame on screen
 
+    private Recording? recording;
+    private readonly System.Diagnostics.Stopwatch renderClock = new();
+    private double position;      // of the playback, in frames
+    private int shownPicture;     // the frame of the recording on screen
+    private TimeSpan? lastTick;   // when playback last moved on
+    private bool movingTimeline;  // by the program, not the user
+
     private readonly DispatcherTimer statsTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly System.Diagnostics.Stopwatch statsClock = new();
     private readonly Dictionary<string, TextBlock> timingValues = [], timingLabels = [];
@@ -98,7 +106,11 @@ public partial class MainWindow : Window
             t.Options.SettingsEdited += () => { t.Document.Dirty = true; UpdateTitle(); };
         }
         statsTimer.Tick += (_, _) => UpdateTimings();
-        CompositionTarget.Rendering += (_, _) => ShowNewestFrame();
+        CompositionTarget.Rendering += (_, e) =>
+        {
+            ShowNewestFrame();
+            Play(((RenderingEventArgs)e).RenderingTime);
+        };
 
         SetState(State.Design);
         Loaded += async (_, _) =>
@@ -131,7 +143,7 @@ public partial class MainWindow : Window
     private async Task SwitchTo(Tab next)
     {
         if (next == tab) return;
-        if (state is State.Running or State.Paused) await ToggleRun();
+        if (IsShowingRun) await ToggleRun();
         ShowTab(next);
     }
 
@@ -181,7 +193,11 @@ public partial class MainWindow : Window
 
     // ---- Running ----
 
-    private async Task StartRun(uint frames)
+    private bool IsShowingRun => state is not (State.Design or State.Starting);
+
+    /// <param name="frames">How many frames to compute; 0 means until stopped.</param>
+    /// <param name="ahead">Compute them all first, as fast as possible, and then play them.</param>
+    private async Task StartRun(uint frames, bool ahead = false)
     {
         if (state != State.Design) return;
         if (HasInvalidInput())
@@ -191,6 +207,7 @@ public partial class MainWindow : Window
         }
 
         var design = CurrentDesign();
+        if (ahead) design = design with { Settings = design.Settings with { TargetFps = 0 }, World = design.World with { TargetFps = 0 } };
         var gravity = design.Kind == SceneKind.Gravity;
         SetState(State.Starting);
         try
@@ -207,8 +224,20 @@ public partial class MainWindow : Window
             runStepsPerFrame = options.StepsPerFrame;
             shownTime = 0;
             await (gravity ? solver.LoadAsync(design.ToScene()) : solver.LoadAsync(design.ToWorld()));
+            if (ahead)
+            {
+                recording = new((int)frames, options.TargetFps == 0 ? 60 : options.TargetFps, Recording.SensibleSize());
+                solver.Recorder = recording.Add;
+                renderClock.Restart();
+            }
             await solver.RunAsync(frames);
             if (state != State.Starting) return; // the connection broke meanwhile
+            if (ahead)
+            {
+                SetState(State.Rendering);
+                ShowRenderProgress();
+                return;
+            }
             StatusText.Text = (solverKind == Solver.Cluster
                 ? $"Running on {clientTarget}" : $"Running on {solver.Info.Name} ({solver.Info.Workers} workers)") +
                 (gravity ? "" : options.Kind == SceneKind.Rigid ? ". Grab things with the mouse." : ". Stir it, or grab things, with the mouse.");
@@ -290,6 +319,12 @@ public partial class MainWindow : Window
     {
         if (from != client) return; // about a connection we already gave up
         if (lost) DropClient();
+        if (state is State.Playing or State.Held) return; // needs no solver any more
+        if (state == State.Rendering && recording!.Count > 1)
+        {
+            StartPlayback($"The solver stopped early: {text}");
+            return;
+        }
         var wasRunning = state != State.Design;
         SetState(State.Design);
         if (wasRunning) StatusText.Text = lost ? $"Connection lost: {text}" : $"Solver error: {text}";
@@ -305,7 +340,7 @@ public partial class MainWindow : Window
     private async Task ToggleRun()
     {
         if (state == State.Design) await StartRun(0);
-        else if (state is State.Running or State.Paused)
+        else if (IsShowingRun)
         {
             SetState(State.Design);
             UpdateDocumentStatus();
@@ -325,29 +360,114 @@ public partial class MainWindow : Window
             SetState(State.Running);
             await Send(c => c.RunAsync());
         }
+        else if (state == State.Rendering && recording!.Count > 0) StartPlayback("");
+        else if (state == State.Playing) SetState(State.Held);
+        else if (state == State.Held)
+        {
+            if (shownPicture == recording!.Count - 1) ShowPicture(0);
+            SetState(State.Playing);
+        }
     }
 
     private async Task StepOnce()
     {
         if (state == State.Design) await StartRun(1);
         else if (state == State.Paused) await Send(c => c.RunAsync(1));
+        else if (state == State.Held) ShowPicture(Math.Min(shownPicture + 1, recording!.Count - 1));
+    }
+
+    // ---- Computing ahead and playing back ----
+
+    private async Task PreRender()
+    {
+        if (state != State.Design) return;
+        var frames = Math.Ceiling((double)options.PreRenderSeconds * (options.TargetFps == 0 ? 60 : options.TargetFps) - 1e-3);
+        await StartRun((uint)Math.Max(2, frames), ahead: true);
+    }
+
+    private void ShowRenderProgress()
+    {
+        var (done, seconds) = (recording!.Count, renderClock.Elapsed.TotalSeconds);
+        RenderProgress.Maximum = recording.Wanted;
+        RenderProgress.Value = done;
+        PlaybackTime.Text = $"{done} / {recording.Wanted} frames";
+        var left = done == 0 ? "" : $" About {Duration((recording.Wanted - done) * seconds / done)} left.";
+        StatusText.Text = $"Pre-rendering on {(solverKind == Solver.Cluster ? clientTarget : client?.Info.Name)}.{left} Play now shows what is ready.";
+
+        static string Duration(double s) => s < 90 ? $"{Math.Ceiling(s):0} s" : $"{s / 60:0} min";
+    }
+
+    /// <param name="problem">Why the recording is shorter than it should be, if something went wrong.</param>
+    private void StartPlayback(string problem)
+    {
+        if (client is not null) client.Recorder = null;
+        var (count, fps) = (recording!.Count, recording.FramesPerSecond);
+        if (recording.OutOfMemory) problem = "That is all that fits in memory.";
+        _ = Send(c => c.PauseAsync());
+        movingTimeline = true;
+        Timeline.Maximum = count - 1;
+        movingTimeline = false;
+        ShowPicture(0);
+        SetState(State.Playing);
+        StatusText.Text = $"Playing {count / fps:0.0} s at {fps:0} frames per second, computed in {renderClock.Elapsed.TotalSeconds:0.0} s. {problem}".TrimEnd();
+    }
+
+    private void Play(TimeSpan now)
+    {
+        if (state != State.Playing || Timeline.IsMouseCaptureWithin)
+        {
+            lastTick = null;
+            return;
+        }
+        var seconds = lastTick is { } last ? (now - last).TotalSeconds : 0;
+        lastTick = now;
+        (var next, var ended) = recording!.Advance(position, seconds, LoopBox.IsChecked == true);
+        if ((int)next != shownPicture) ShowPicture((int)next);
+        position = next;
+        if (ended) SetState(State.Held);
+    }
+
+    private void ShowPicture(int index)
+    {
+        var picture = recording![index];
+        (position, shownPicture) = (index, index);
+        Canvas.ShowPlayback(picture.Positions, picture.Count, picture.Stride, picture.Time - shownTime);
+        shownTime = picture.Time;
+        timingValues["Simulated time"].Text = $"{picture.Time:0.00} s";
+        PlaybackTime.Text = $"{(index + 1) / recording.FramesPerSecond:0.0} / {recording.Count / recording.FramesPerSecond:0.0} s";
+        movingTimeline = true;
+        Timeline.Value = index;
+        movingTimeline = false;
+    }
+
+    private void Timeline_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!movingTimeline && state is State.Playing or State.Held) ShowPicture((int)Math.Round(e.NewValue));
     }
 
     private void SetState(State next)
     {
         state = next;
         var design = next == State.Design;
-        RunButton.Content = next is State.Running or State.Paused ? "Stop" : "Run";
+        RunButton.Content = IsShowingRun ? "Stop" : "Run";
         RunButton.IsEnabled = next != State.Starting;
-        PauseButton.Content = next == State.Paused ? "Resume" : "Pause";
-        PauseButton.IsEnabled = next is State.Running or State.Paused;
-        StepButton.IsEnabled = next is State.Design or State.Paused;
+        PauseButton.Content = next switch { State.Paused => "Resume", State.Rendering => "Play now", State.Held => "Play", _ => "Pause" };
+        PauseButton.IsEnabled = IsShowingRun;
+        StepButton.IsEnabled = next is State.Design or State.Paused or State.Held;
+        RenderButton.IsEnabled = design;
+        PlaybackBar.Visibility = next is State.Rendering or State.Playing or State.Held ? Visibility.Visible : Visibility.Collapsed;
+        RenderProgress.Visibility = next == State.Rendering ? Visibility.Visible : Visibility.Collapsed;
+        Timeline.Visibility = LoopBox.Visibility = next == State.Rendering ? Visibility.Collapsed : Visibility.Visible;
         EditPanel.IsEnabled = ToolBar.IsEnabled = SolverBox.IsEnabled = HostBox.IsEnabled = NoLimitsBox.IsEnabled = design;
         TabBar.IsEnabled = next != State.Starting;
 
-        if (design) Canvas.ShowDesign();
+        if (design)
+        {
+            Canvas.ShowDesign();
+            recording = null;
+        }
         // While paused, keep the last timings of the run on screen.
-        if (next == State.Running)
+        if (next is State.Running or State.Rendering)
         {
             client?.TakeTimings();
             statsClock.Restart();
@@ -361,7 +481,12 @@ public partial class MainWindow : Window
 
     private void ShowNewestFrame()
     {
-        if (state is not (State.Running or State.Paused) || client is null || !client.TryTakeFrame(ref frame)) return;
+        if (state == State.Rendering && recording!.IsFull)
+        {
+            StartPlayback("");
+            return;
+        }
+        if (state is not (State.Running or State.Paused or State.Rendering) || client is null || !client.TryTakeFrame(ref frame)) return;
         Canvas.ShowPlayback(frame.Positions, frame.Count, frame.Stride, frame.Time - shownTime);
         shownTime = frame.Time;
         timingValues["Simulated time"].Text = $"{frame.Time:0.00} s";
@@ -417,6 +542,7 @@ public partial class MainWindow : Window
     private void UpdateTimings()
     {
         if (client is null) return;
+        if (state == State.Rendering) ShowRenderProgress();
         var totals = client.TakeTimings();
         var seconds = statsClock.Elapsed.TotalSeconds;
         statsClock.Restart();
@@ -492,6 +618,7 @@ public partial class MainWindow : Window
         Action? action = (e.Key == Key.System ? e.SystemKey : e.Key) switch
         {
             Key.F5 => async () => await ToggleRun(),
+            Key.F6 => async () => await PreRender(),
             Key.F10 => async () => await StepOnce(),
             Key.N when control => () => New_Click(this, e),
             Key.O when control => () => Open_Click(this, e),
@@ -516,6 +643,7 @@ public partial class MainWindow : Window
     }
 
     private async void Run_Click(object sender, RoutedEventArgs e) => await ToggleRun();
+    private async void Render_Click(object sender, RoutedEventArgs e) => await PreRender();
     private async void Pause_Click(object sender, RoutedEventArgs e) => await TogglePause();
     private async void Step_Click(object sender, RoutedEventArgs e) => await StepOnce();
 

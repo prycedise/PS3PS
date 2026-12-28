@@ -8,6 +8,7 @@ result live. The PC does the drawing; up to six SPUs do the physics.
 - **Liquid**: position based fluid that flows around obstacles. Stir it with the mouse.
 - **Soft bodies**: jellies, ropes and solid things that float, sink and splash in the liquid.
 - **Cluster**: any of these shared between the PC and one or more other machines, such as a PS3.
+- **Pre-render**: compute a slow scene first, then watch it at full speed.
 - **No limits**: tick it to see how far you can push things.
 
 No PS3? The designer has its own solver, so everything also runs on the PC alone.
@@ -49,6 +50,17 @@ long for twice the particles, while liquid and rigid bodies take roughly twice a
 A PS3 on its own still has the limits of its memory: 131072 particles with gravity, 8192 with liquid, or
 2000 rigid bodies. In a cluster, it only needs room for its own part of a liquid or a heap, so the
 whole can be larger.
+
+## Pre-render slow scenes
+
+Some scenes are too much to run live. Press **Pre-render** (F6) instead of Run: the solver computes the
+number of seconds set beside "Pre-render (s)" as fast as it can, and then they play at the target speed, 60 frames
+per second unless you change it. Drag the timeline to any moment, step through it, or let it loop. **Play now**
+stops computing and plays what is ready.
+
+It works with every solver. The mouse cannot grab or stir things in a pre-rendered run. The frames are kept in
+memory, at most half of what is free: 10 seconds of 100000 particles take about 480 MB. They are gone when
+you press Stop.
 
 ## Launch things
 
@@ -93,14 +105,14 @@ Rigid bodies and liquid, measured the same way, with the PS3 made to take part:
 
 | Scene | PC alone | PC and PS3 |
 |---|---|---|
-| Liquid, 8160 particles | 10.2 ms | 8.2 ms |
-| Liquid, 16360 particles | 20.0 ms | 16.0 ms |
-| Liquid, 32760 particles | 38.7 ms | 31.5 ms |
-| Liquid with solids and jellies, 5735 particles | 8.4 ms | 8.4 ms |
+| Liquid, 8160 particles | 8.9 ms | 8.0 ms |
+| Liquid, 16360 particles | 16.2 ms | 14.8 ms |
+| Liquid, 32760 particles | 34.2 ms | 27.2 ms |
+| Liquid with solids and jellies, 5735 particles | 7.7 ms | 7.5 ms |
 | Heap of 1000 bodies | 1.0 ms | 2.5 ms |
-| Heap of 6000 bodies | 5.8 ms | 7.4 ms |
+| Heap of 6000 bodies | 5.8 ms | 7.2 ms |
 
-So one PS3 speeds up liquid by about a quarter, and does not help with rigid bodies: a heap of 20000 ran at
+So one PS3 speeds up liquid by a tenth to a quarter, more in larger scenes, and does not help with rigid bodies: a heap of 20000 ran at
 44 frames per second with or without it.
 
 Sending the positions around takes time too, so in small scenes the PS3 would only slow things
@@ -150,7 +162,23 @@ Another PC can join too: run `Ps3ps.StandIn.exe --lan` from the solver download 
 the firewall if Windows asks, and add its address to the list. With `--no-limits` it also takes
 scenes that are larger than usual.
 
-So far this has been tested with one real PS3, and with several solvers on one PC, but not yet with
+### On an Umbrel or another server
+
+The solver also runs on a home server. On an [Umbrel](https://umbrel.com):
+
+1. In the App Store, open the menu at the top right, choose Community App Stores, and add
+   `https://github.com/prycedise/PS3PS`
+2. Install PS3PS Solver from it, and open it. It shows its address, usually `umbrel.local`.
+3. In the designer, choose Cluster and enter that address, along with those of any PS3s.
+
+On anything else with Docker, on x64 or ARM:
+
+    docker run -d --restart unless-stopped -p 38300:38300 -p 38301:38301 ghcr.io/prycedise/ps3ps-solver
+
+Port 38301 has a small page that shows whether it is in use. The solver has no password, so do not open
+its ports to the internet. A small server may be too slow to help; the cluster then leaves it out.
+
+So far clusters have been tested with one real PS3, and with several solvers on one PC, but not yet with
 several real PS3s.
 
 ## Check it

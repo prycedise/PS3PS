@@ -14,7 +14,7 @@ public sealed class TimingTotals
 
 /// <summary>
 /// The designer's end of a connection. A background thread reads all the time, as the protocol
-/// requires, and keeps only the newest frame. Events are raised on that thread.
+/// requires, and keeps only the newest frame unless there is a <see cref="Recorder"/>. Events are raised on that thread.
 /// </summary>
 public sealed class SolverClient : IDisposable
 {
@@ -29,6 +29,12 @@ public sealed class SolverClient : IDisposable
     private volatile bool disposed;
 
     public SolverInfo Info { get; }
+
+    /// <summary>
+    /// Gets every frame of the current run, on the reading thread. The arrays are reused, so copy what you
+    /// need. Set it between loading and running.
+    /// </summary>
+    public Action<Frame>? Recorder { get; set; }
 
     public event Action<string>? ErrorReceived;
 
@@ -106,6 +112,7 @@ public sealed class SolverClient : IDisposable
             id = ++runId;
             hasNewFrame = false;
             totals = new();
+            Recorder = null;
         }
         return Task.Run(() => messages.Send(type, id, encode()));
     }
@@ -177,6 +184,7 @@ public sealed class SolverClient : IDisposable
         lock (frameLock)
         {
             if (incoming.RunId != runId) return;
+            Recorder?.Invoke(incoming);
             totals.Frames++;
             totals.Bytes += bytes;
             totals.ComputeUs += incoming.ComputeUs;

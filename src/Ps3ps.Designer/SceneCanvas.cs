@@ -48,6 +48,12 @@ public sealed class SceneCanvas : FrameworkElement
 
     private WriteableBitmap? bitmap;
     private int[] pixels = [];
+    private Dot[] dots = [];
+    private Shape[] shapes = [];
+
+    /// <summary>From this many on, bodies are drawn into the bitmap.</summary>
+    internal const int ManyBodies = 1000;
+    private bool bodiesArePainted;
     private double dpiScale = 1;
     private bool pixelsStale = true;
 
@@ -154,7 +160,7 @@ public sealed class SceneCanvas : FrameworkElement
         for (var i = 0; i < playbackCount; i++)
         {
             float dx = playback![i * 2] - earlier[i * 2], dy = playback[i * 2 + 1] - earlier[i * 2 + 1];
-            speeds[i] = starting || seconds <= 0 ? 0 : (float)(Math.Sqrt(dx * dx + dy * dy) / seconds);
+            speeds[i] = starting || seconds == 0 ? 0 : MathF.Sqrt(dx * dx + dy * dy) / MathF.Abs((float)seconds);
         }
         Array.Copy(playback!, earlier, size);
     }
@@ -291,12 +297,12 @@ public sealed class SceneCanvas : FrameworkElement
     private void DrawBodies(DrawingContext dc)
     {
         if (document.Bodies.Count == 0) return;
-        var shapes = new StreamGeometry[BodyFills.Length];
+        var geometries = new StreamGeometry[BodyFills.Length];
         var pens = new StreamGeometryContext[BodyFills.Length];
-        for (var i = 0; i < shapes.Length; i++)
+        for (var i = 0; i < geometries.Length; i++)
         {
-            shapes[i] = new StreamGeometry { FillRule = FillRule.Nonzero };
-            pens[i] = shapes[i].Open();
+            geometries[i] = new StreamGeometry { FillRule = FillRule.Nonzero };
+            pens[i] = geometries[i].Open();
         }
         for (var i = 0; i < document.Bodies.Count; i++)
         {
@@ -305,21 +311,24 @@ public sealed class SceneCanvas : FrameworkElement
                 DrawSoft(dc, i);
                 continue;
             }
+            if (bodiesArePainted && !document.Bodies[i].IsFixed) continue;
             var b = BodyAt(i);
             if (!float.IsFinite(b.X + b.Y + b.Angle)) continue;
             var colour = playback is null && document.Selected.Contains(i) ? 1 : b.IsFixed ? 0 : ColourOf(i);
             Outline(pens[colour], b);
         }
-        // Outlines would leave nothing of bodies that are only a few pixels large.
-        var half = document.Bodies.Where(b => !b.IsFixed).Select(b => b.HalfWidth).DefaultIfEmpty(1).Average();
-        var pen = half * zoom < 4 ? null : BodyPen;
-        for (var i = 0; i < shapes.Length; i++)
+        var pen = HasOutlines() ? BodyPen : null;
+        for (var i = 0; i < geometries.Length; i++)
         {
             pens[i].Close();
-            shapes[i].Freeze();
-            dc.DrawGeometry(BodyFills[i], pen, shapes[i]);
+            geometries[i].Freeze();
+            dc.DrawGeometry(BodyFills[i], pen, geometries[i]);
         }
     }
+
+    /// <summary>Outlines would leave nothing of bodies that are only a few pixels large.</summary>
+    private bool HasOutlines() =>
+        document.Bodies.Where(b => !b.IsFixed).Select(b => b.HalfWidth).DefaultIfEmpty(1).Average() * zoom >= 4;
 
     /// <summary>
     /// Soft bodies and ropes, along the middles of their outermost particles. A round pen as wide as a
@@ -416,37 +425,122 @@ public sealed class SceneCanvas : FrameworkElement
             Array.Clear(pixels);
         }
 
-        var particles = document.Particles;
-        var count = ParticleCount;
-        var liquidRadius = Math.Max(1, 0.75 * options.Spacing * zoom * dpiScale);
-        for (var i = 0; i < count; i++)
-        {
-            var (x, y) = PositionOf(i);
-            var at = ToScreen(x, y);
-            if (!IsGravity)
-            {
-                DrawDrop(width, height, at.X * dpiScale, at.Y * dpiScale, liquidRadius, playback is null ? 0 : speeds[i]);
-                continue;
-            }
-            var mass = particles[i].Mass;
-            var colour = playback is null && document.Selected.Contains(i) ? SelectedColour
-                : mass >= 20 ? HeavyColour : LightColour;
-            DrawDisc(width, height, at.X * dpiScale, at.Y * dpiScale, RadiusOnScreen(mass) * dpiScale, colour);
-        }
+        // Off this thread, neither the size of this element nor anything else of WPF's can be asked for.
+        var (scale, middleX, middleY) = (zoom * dpiScale, ActualWidth / 2 * dpiScale, ActualHeight / 2 * dpiScale);
+        PaintParticles(width, height, scale, middleX, middleY);
+        PaintBodies(width, height, scale, middleX, middleY);
         bitmap.WritePixels(new(0, 0, width, height), pixels, width * 4, 0);
         pixelsStale = false;
     }
 
-    /// <summary>An opaque disc, deep blue at rest and foam white at speed.</summary>
-    private void DrawDrop(int width, int height, double cx, double cy, double radius, float speed)
+    private readonly record struct Dot(double X, double Y, double Radius, int Colour);
+
+    private readonly record struct Shape(double X, double Y, double Sin, double Cos, double HalfWidth, double HalfHeight, int Colour);
+
+    /// <summary>
+    /// Works out what to draw for each item, and then draws them all. Every thread draws all items, in
+    /// order, but only in its own rows, so the picture is the same as from one thread.
+    /// </summary>
+    private static void Paint<T>(int count, int height, ref T[] items, Func<int, T> prepare, Action<T, int, int> draw)
     {
-        if (!(cx > -radius && cx < width + radius && cy > -radius && cy < height + radius)) return;
+        if (items.Length < count) items = new T[count + count / 4];
+        var all = items;
+        var parts = count < 1000 ? 1 : Math.Min(8, Environment.ProcessorCount);
+        Parallel.For(0, parts, part =>
+        {
+            for (var i = (int)((long)count * part / parts); i < (long)count * (part + 1) / parts; i++) all[i] = prepare(i);
+        });
+        Parallel.For(0, parts, part =>
+        {
+            int top = height * part / parts, bottom = height * (part + 1) / parts - 1;
+            for (var i = 0; i < count; i++) draw(all[i], top, bottom);
+        });
+    }
+
+    private void PaintParticles(int width, int height, double scale, double middleX, double middleY)
+    {
+        var particles = document.Particles;
+        var gravity = IsGravity;
+        var liquidRadius = Math.Max(1, 0.75 * options.Spacing * scale);
+        Paint(ParticleCount, height, ref dots, i =>
+        {
+            var (x, y) = PositionOf(i);
+            var (sx, sy) = (middleX + (x - centreX) * scale, middleY - (y - centreY) * scale);
+            if (!gravity) return new(sx, sy, liquidRadius, LiquidColour(playback is null ? 0 : speeds[i]));
+            var mass = particles[i].Mass;
+            var (r, g, b) = playback is null && document.Selected.Contains(i) ? SelectedColour : mass >= 20 ? HeavyColour : LightColour;
+            return new Dot(sx, sy, RadiusOnScreen(mass) * dpiScale, r << 16 | g << 8 | b);
+        }, (dot, top, bottom) =>
+        {
+            if (gravity) DrawDisc(width, top, bottom, dot);
+            else DrawDrop(width, top, bottom, dot);
+        });
+    }
+
+    /// <summary>
+    /// Thousands of bodies are too much for WPF's own shapes to keep up with, so these are drawn like the particles. Only
+    /// those that move: there are few others, and soft ones have their own way.
+    /// </summary>
+    private void PaintBodies(int width, int height, double scale, double middleX, double middleY)
+    {
+        bodiesArePainted = false;
+        if (options.Kind != SceneKind.Rigid || document.Bodies.Count < ManyBodies) return;
+        bodiesArePainted = true;
+        var outlined = HasOutlines();
+        Paint(document.Bodies.Count, height, ref shapes, i =>
+        {
+            var b = BodyAt(i);
+            if (b.IsFixed) return default;
+            var (sin, cos) = Math.SinCos(b.Angle);
+            var colour = ((SolidColorBrush)BodyFills[playback is null && document.Selected.Contains(i) ? 1 : ColourOf(i)]).Color;
+            return new Shape(middleX + (b.X - centreX) * scale, middleY - (b.Y - centreY) * scale, sin, cos,
+                b.HalfWidth * scale, b.HalfHeight * scale, colour.R << 16 | colour.G << 8 | colour.B);
+        }, (shape, top, bottom) => DrawShape(width, top, bottom, shape, outlined));
+    }
+
+    /// <summary>A box, or a circle if it has no height, with soft edges.</summary>
+    private void DrawShape(int width, int top, int bottom, in Shape s, bool outlined)
+    {
+        if (s.HalfWidth == 0) return;
+        var round = s.HalfHeight == 0;
+        var reachX = 1 + (round ? s.HalfWidth : Math.Abs(s.Cos) * s.HalfWidth + Math.Abs(s.Sin) * s.HalfHeight);
+        var reachY = 1 + (round ? s.HalfWidth : Math.Abs(s.Sin) * s.HalfWidth + Math.Abs(s.Cos) * s.HalfHeight);
+        if (!(s.X > -reachX && s.X < width + reachX && s.Y > top - reachY && s.Y < bottom + 1 + reachY)) return;
+        int left = Math.Max(0, (int)(s.X - reachX)), right = Math.Min(width - 1, (int)(s.X + reachX));
+        (top, bottom) = (Math.Max(top, (int)(s.Y - reachY)), Math.Min(bottom, (int)(s.Y + reachY)));
+        for (var py = top; py <= bottom; py++)
+        {
+            for (var px = left; px <= right; px++)
+            {
+                double dx = px + 0.5 - s.X, dy = s.Y - py - 0.5;
+                double u = s.Cos * dx + s.Sin * dy, v = s.Cos * dy - s.Sin * dx;
+                var inside = round ? s.HalfWidth - Math.Sqrt(dx * dx + dy * dy) : Math.Min(s.HalfWidth - Math.Abs(u), s.HalfHeight - Math.Abs(v));
+                if (inside <= -0.5) continue;
+                var part = (int)(256 * Math.Min(1, inside + 0.5));
+                var isLine = outlined && (inside < 0.7 || (round && u > 0 && Math.Abs(v) < 0.5)); // the spoke shows it roll
+                var colour = isLine ? 0x0B0E14 : s.Colour;
+                ref var pixel = ref pixels[py * width + px];
+                int Mix(int old, int shift) => ((old >> shift & 255) * (256 - part) + (shift == 24 ? 255 : colour >> shift & 255) * part) >> 8;
+                var under = pixel;
+                pixel = Mix(under, 24) << 24 | Mix(under, 16) << 16 | Mix(under, 8) << 8 | Mix(under, 0);
+            }
+        }
+    }
+
+    private static int LiquidColour(float speed)
+    {
         var foam = Math.Clamp(speed / 9, 0, 1);
-        var colour = 255 << 24 | (int)(0x1E + foam * 0xC0) << 16 | (int)(0x78 + foam * 0x78) << 8 | (int)(0xD8 + foam * 0x24);
+        return 255 << 24 | (int)(0x1E + foam * 0xC0) << 16 | (int)(0x78 + foam * 0x78) << 8 | (int)(0xD8 + foam * 0x24);
+    }
+    /// <summary>An opaque disc, deep blue at rest and foam white at speed.</summary>
+    private void DrawDrop(int width, int firstRow, int lastRow, in Dot dot)
+    {
+        var (cx, cy, radius, colour) = dot;
+        if (!(cx > -radius && cx < width + radius && cy > firstRow - radius && cy < lastRow + 1 + radius)) return;
         var left = Math.Max(0, (int)Math.Ceiling(cx - radius - 0.5));
         var right = Math.Min(width - 1, (int)(cx + radius - 0.5));
-        var top = Math.Max(0, (int)Math.Ceiling(cy - radius - 0.5));
-        var bottom = Math.Min(height - 1, (int)(cy + radius - 0.5));
+        var top = Math.Max(firstRow, (int)Math.Ceiling(cy - radius - 0.5));
+        var bottom = Math.Min(lastRow, (int)Math.Floor(cy + radius - 0.5));
         for (var py = top; py <= bottom; py++)
         {
             for (var px = left; px <= right; px++)
@@ -457,15 +551,16 @@ public sealed class SceneCanvas : FrameworkElement
         }
     }
 
-    private void DrawDisc(int width, int height, double cx, double cy, double radius, (int R, int G, int B) colour)
+    private void DrawDisc(int width, int firstRow, int lastRow, in Dot dot)
     {
+        var (cx, cy, radius, colour) = dot;
         // Written so that NaN is rejected as well: a scene can blow up.
-        if (!(cx > -radius && cx < width + radius && cy > -radius && cy < height + radius)) return;
+        if (!(cx > -radius - 1 && cx < width + radius + 1 && cy > firstRow - radius - 1 && cy < lastRow + radius + 2)) return;
 
         var left = Math.Max(0, (int)(cx - radius - 0.5));
         var right = Math.Min(width - 1, (int)(cx + radius + 0.5));
-        var top = Math.Max(0, (int)(cy - radius - 0.5));
-        var bottom = Math.Min(height - 1, (int)(cy + radius + 0.5));
+        var top = Math.Max(firstRow, (int)(cy - radius - 0.5));
+        var bottom = Math.Min(lastRow, (int)(cy + radius + 0.5));
         for (var py = top; py <= bottom; py++)
         {
             for (var px = left; px <= right; px++)
@@ -475,9 +570,9 @@ public sealed class SceneCanvas : FrameworkElement
                 if (coverage <= 0) continue;
 
                 ref var pixel = ref pixels[py * width + px];
-                var r = Math.Min(255, ((pixel >> 16) & 255) + (int)(colour.R * coverage));
-                var g = Math.Min(255, ((pixel >> 8) & 255) + (int)(colour.G * coverage));
-                var b = Math.Min(255, (pixel & 255) + (int)(colour.B * coverage));
+                var r = Math.Min(255, ((pixel >> 16) & 255) + (int)((colour >> 16 & 255) * coverage));
+                var g = Math.Min(255, ((pixel >> 8) & 255) + (int)((colour >> 8 & 255) * coverage));
+                var b = Math.Min(255, (pixel & 255) + (int)((colour & 255) * coverage));
                 var a = Math.Max(r, Math.Max(g, b)); // premultiplied: alpha may not be below any colour
                 pixel = a << 24 | r << 16 | g << 8 | b;
             }

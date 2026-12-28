@@ -1,0 +1,25 @@
+# Builds the solver for servers and puts it on ghcr.io, for ordinary PCs and for ARM such as a Raspberry Pi.
+name: Solver image
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - run: >
+          dotnet publish src/Ps3ps.StandIn -c Release -t:PublishContainer
+          -p:Version="${GITHUB_REF_NAME#v}"
+          -p:AllServers=true
+          -p:ContainerRegistry=ghcr.io
+          -p:ContainerRepository="${GITHUB_REPOSITORY_OWNER,,}/ps3ps-solver"
+        env:
+          DOTNET_CONTAINER_REGISTRY_UNAME: ${{ github.actor }}
+          DOTNET_CONTAINER_REGISTRY_PWORD: ${{ secrets.GITHUB_TOKEN }}

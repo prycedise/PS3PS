@@ -1,0 +1,14 @@
+version: "3.7"
+
+services:
+
+  app_proxy:
+    environment:
+      APP_HOST: prycedise-solver_server_1
+      APP_PORT: 38301
+
+  server:
+    image: ghcr.io/prycedise/ps3ps-solver:1.4.0
+    restart: on-failure
+    ports:
+      - "38300:38300"

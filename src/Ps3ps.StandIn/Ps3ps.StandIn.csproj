@@ -6,6 +6,19 @@
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
+  <!-- dotnet publish -t:PublishContainer makes an image for servers, such as an Umbrel. No Docker needed. -->
+  <PropertyGroup>
+    <ContainerRepository>ps3ps-solver</ContainerRepository>
+    <RuntimeIdentifiers Condition="'$(AllServers)' == 'true'">linux-x64;linux-arm64</RuntimeIdentifiers>
+    <ContainerImageTags Condition="'$(AllServers)' == 'true'">$(Version);latest</ContainerImageTags>
+    <ContainerDescription>Physics solver for PS3PS</ContainerDescription>
+    <ContainerLicenseExpression>MIT</ContainerLicenseExpression>
+  </PropertyGroup>
+  <ItemGroup>
+    <ContainerLabel Include="org.opencontainers.image.source" Value="https://github.com/prycedise/PS3PS" />
+    <ContainerAppCommandArgs Include="--lan;--status;38301" />
+    <ContainerPort Include="38300;38301" Type="tcp" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ps3ps.Protocol\Ps3ps.Protocol.csproj" />
   </ItemGroup>
