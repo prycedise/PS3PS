@@ -128,7 +128,7 @@ The connection has no password or encryption, so only use it on a network you tr
 
 ## Use several PS3s
 
-1. Install the package on each PS3. `ps3ps-1.2.0.pkg` from the
+1. Install the package on each PS3. `ps3ps-1.3.0.pkg` from the
    [Releases](https://github.com/prycedise/PS3PS/releases) will do. All of them need custom firmware
    and must be on the same network as the PC.
 2. Start it on each one and note the address it shows.
@@ -141,7 +141,7 @@ Faster machines get more of the work, and any that slow things down are left out
 - All machines must be running when you press Run. If one drops out later, the rest carry on.
 - With gravity, every machine works on some of the particles. Rigid bodies and liquid are cut into
   upright strips instead, one for each machine, so wide scenes share better than tall ones.
-- Sharing rigid bodies and liquid needs a PS3 package newer than release 1.2.0.
+- Sharing rigid bodies and liquid needs the PS3 package from release 1.3.0 or newer.
 - It pays off in big scenes, with gravity from about 16000 particles, and with network cables rather
   than Wi-Fi.
 - A router can give a PS3 a new address after a restart. Reserve one for each console if you can.
