@@ -9,8 +9,15 @@ namespace Ps3ps.StandIn;
 /// </summary>
 internal sealed class LiquidCluster : WorldCluster
 {
-    /// <summary>How far a machine looks beyond its region, in particle spacings.</summary>
-    internal static float Margin = 12;
+    /// <summary>
+    /// How far a machine looks beyond its region, in particle spacings. Liquid flows out at the edge of what it
+    /// is given, and every substep carries the loss of pressure about 6 spacings further in. After many
+    /// short substeps it fades before it gets as far.
+    /// </summary>
+    internal static float Margin(int substeps) => MathF.Min(72, 6 + 6 * substeps);
+
+    /// <summary>How long before they matter a machine is told about bodies, in particle spacings.</summary>
+    private const float Early = 12;
 
     /// <summary>Bodies that are tied together.</summary>
     private sealed class Unit
@@ -34,7 +41,7 @@ internal sealed class LiquidCluster : WorldCluster
     private readonly Group[] groups;
     private readonly int liquid;                    // how many of the particles
     private readonly Unit[] units;
-    private readonly float margin;
+    private readonly float margin, early;
     private readonly (float From, float To)[] obstacles;
     private readonly bool[] pinned = [];
     private readonly Dictionary<Member, Part> partOf = [];
@@ -45,7 +52,8 @@ internal sealed class LiquidCluster : WorldCluster
     {
         groups = world.Groups;
         liquid = groups.Length > 0 ? groups[0].First : Items;
-        margin = Margin * world.Settings.Spacing;
+        margin = Margin(world.Settings.Substeps) * world.Settings.Spacing;
+        early = Early * world.Settings.Spacing;
         obstacles = [.. world.Bodies.Select(b =>
         {
             var r = b.IsCircle ? b.HalfWidth : MathF.Sqrt(b.HalfWidth * b.HalfWidth + b.HalfHeight * b.HalfHeight);
@@ -163,9 +171,9 @@ internal sealed class LiquidCluster : WorldCluster
         for (var u = 0; u < units.Length; u++)
         {
             missing |= p.Wanted[u] && !p.Loaded[u];
-            missing |= p.Loaded[u] && (units[u].To < p.From - 2 * margin || units[u].From > p.To + 2 * margin);
+            missing |= p.Loaded[u] && (units[u].To < p.From - 2 * early || units[u].From > p.To + 2 * early);
         }
-        if (missing) for (var u = 0; u < units.Length; u++) p.Wanted[u] = units[u].To >= p.From - margin && units[u].From <= p.To + margin;
+        if (missing) for (var u = 0; u < units.Length; u++) p.Wanted[u] = units[u].To >= p.From - early && units[u].From <= p.To + early;
         else p.Loaded.CopyTo(p.Wanted, 0);
         if (!Fits(m, p, limit))
         {
@@ -223,7 +231,7 @@ internal sealed class LiquidCluster : WorldCluster
             var known = World.Bodies;
             if (known.Length > m.Limits.Obstacles)
             {
-                (p.LoadedFrom, p.LoadedTo) = (p.From - 2 * margin, p.To + 2 * margin);
+                (p.LoadedFrom, p.LoadedTo) = (p.From - 2 * early, p.To + 2 * early);
                 var near = Obstacles(p, p.LoadedFrom, p.LoadedTo);
                 if (near.Count > m.Limits.Obstacles)
                 {

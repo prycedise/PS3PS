@@ -118,6 +118,30 @@ public class WorldClusterTests
         for (var x = -7; x < 7; x++) Assert.Equal(Height(expected, x, x + 1), Height(frame, x, x + 1), 0.08f);
     });
 
+    /// <summary>Deep liquid presses hard on the edge of what a machine is given. None of that may reach its region.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public Task DeepLiquidHasNoSeams(int substeps)
+    {
+        var world = Pool(240, 80);
+        world = world with { Settings = world.Settings with { Substeps = substeps } };
+        return Share(world, [RegionLimits.None], (cluster, _) =>
+        {
+            using var alone = new LiquidSolver(world, 2);
+            Frame ours = new(), theirs = new();
+            for (var i = 0; i < 5; i++) // rounding differences double with every step, so not for long
+            {
+                cluster.ComputeFrame(theirs);
+                alone.ComputeFrame(ours);
+            }
+            Assert.InRange(cluster.Shares[1], 0.1, 0.9);
+            var furthest = 0f;
+            for (var i = 0; i < ours.Count * 2; i++) furthest = MathF.Max(furthest, MathF.Abs(ours.Positions[i] - theirs.Positions[i]));
+            Assert.InRange(furthest / world.Settings.Spacing, 0, 0.01f);
+        });
+    }
+
     [Fact]
     public Task BodiesAreNeverCut()
     {

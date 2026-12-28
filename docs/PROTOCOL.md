@@ -166,7 +166,8 @@ ACCELERATE, and ACCELERATIONS with its fields in brackets:
 These share a rigid or liquid world. The cluster cuts it from left to right into a part for each
 machine. For every step, a node gets the things in its part and those in a margin around it, moves all
 of them by one step, and sends them back. The cluster keeps only what the node owns; the margin is there
-so that those come out right. The margins are 5 typical body sizes, or 12 particle spacings.
+so that those come out right. The margin is 5 typical body sizes. For liquid it is
+6 + 6 × substeps particle spacings, but at most 72, because that is how far a disturbance gets in one step.
 
 The answer to NODE_LIMITS is 8 × u32: the most particles, fixed bodies in a liquid, rigid bodies,
 groups, particles in one group, particles in all groups (each group rounded up to a multiple of 8),

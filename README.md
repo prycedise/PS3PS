@@ -101,18 +101,19 @@ These are times per step for gravity, with a Core i5-11400F using six threads, a
 | 16384 | 27.7 ms | 20.8 ms | 36 → 48 |
 | 32768 | 108 ms | 76 ms | 9 → 13 |
 
-Rigid bodies and liquid, measured the same way, with the PS3 made to take part:
+Rigid bodies and liquid, measured the same way, with the PS3 made to take part. For liquid these are the middle of four
+runs, which differ by up to a quarter:
 
 | Scene | PC alone | PC and PS3 |
 |---|---|---|
-| Liquid, 8160 particles | 8.9 ms | 8.0 ms |
-| Liquid, 16360 particles | 16.2 ms | 14.8 ms |
-| Liquid, 32760 particles | 34.2 ms | 27.2 ms |
-| Liquid with solids and jellies, 5735 particles | 7.7 ms | 7.5 ms |
+| Liquid, 8160 particles | 8.5 ms | 8.8 ms |
+| Liquid, 16360 particles | 21.3 ms | 17.3 ms |
+| Liquid, 32760 particles | 42.2 ms | 35.6 ms |
+| Liquid with solids and jellies, 5735 particles | 8.7 ms | 9.4 ms |
 | Heap of 1000 bodies | 1.0 ms | 2.5 ms |
 | Heap of 6000 bodies | 5.8 ms | 7.2 ms |
 
-So one PS3 speeds up liquid by a tenth to a quarter, more in larger scenes, and does not help with rigid bodies: a heap of 20000 ran at
+So one PS3 speeds up large scenes of liquid by about a fifth, and does not help with rigid bodies: a heap of 20000 ran at
 44 frames per second with or without it.
 
 Sending the positions around takes time too, so in small scenes the PS3 would only slow things
